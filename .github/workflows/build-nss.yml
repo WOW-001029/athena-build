@@ -276,7 +276,7 @@ jobs:
       - name: 让 NSS 模块不再自动加载（补 include/kernel.mk）
         run: |
           cd openwrt
-          echo 'aW1wb3J0IGlvCnA9J2luY2x1ZGUva2VybmVsLm1rJwpzPWlvLm9wZW4ocCkucmVhZCgpCm9sZD0nZGVmaW5lIE1vZHVsZUF1dG9Mb2FkCiAgJChpZiAkKDUpLCBcJwpuZXc9J2RlZmluZSBNb2R1bGVBdXRvTG9hZAogICQoaWYgJChmaWx0ZXIgcWNhLW5zcy1kcnYgcWNhLW5zcy1kcCBxY2EtbnNzLWVjbSwkKDEpKSwsJChpZiAkKDUpLCBcJwphc3NlcnQgb2xkIGluIHMsICdoZWFkIG5vdCBmb3VuZCcKaW8ub3BlbihwLCd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCxuZXcsMSkpCnByaW50KCdwYXRjaGVkIGtlcm5lbC5taycpCg==' | base64 -d > /tmp/patch_km.py
+          echo 'aW1wb3J0IGlvCnAgPSAnaW5jbHVkZS9rZXJuZWwubWsnCnMgPSBpby5vcGVuKHApLnJlYWQoKQpvbGQgPSAnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJyArIGNocigxMCkgKyAnICAkKGlmICQoNSksJwpuZXcgPSAnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJyArIGNocigxMCkgKyAnICAkKGlmICQoZmlsdGVyIHFjYS1uc3MtZHJ2IHFjYS1uc3MtZHAgcWNhLW5zcy1lY20sJCgxKSksLCQoaWYgJCg1KSwnCmFzc2VydCBvbGQgaW4gcywgJ2hlYWQgbm90IGZvdW5kJwppby5vcGVuKHAsICd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCwgbmV3LCAxKSkKcHJpbnQoJ3BhdGNoZWQga2VybmVsLm1rJykK' | base64 -d > /tmp/patch_km.py
           python3 /tmp/patch_km.py
           grep -A2 'define ModuleAutoLoad' include/kernel.mk
 
