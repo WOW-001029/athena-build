@@ -1,0 +1,13 @@
+{
+	"admin/services/nssmode": {
+		"title": "NSS / 统计 切换",
+		"order": 71,
+		"action": {
+			"type": "view",
+			"path": "nssmode/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-nssmode" ]
+		}
+	}
+}
