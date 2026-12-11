@@ -1,0 +1,15 @@
+#!/bin/sh
+# 默认给 1GB zram 交换（3GB 内存的机器上比 50% 默认值更稳），zstd 压缩，优先级 100
+[ -f /etc/config/zram ] || touch /etc/config/zram
+if ! uci -q show zram.@swap[0] >/dev/null 2>&1; then
+	uci -q batch <<-'UCI'
+	add zram swap
+	set zram.@swap[0].enabled='1'
+	set zram.@swap[0].size='1024'
+	set zram.@swap[0].comp_algorithm='zstd'
+	set zram.@swap[0].priority='100'
+	commit zram
+	UCI
+fi
+/etc/init.d/zram-swap enable 2>/dev/null
+exit 0
