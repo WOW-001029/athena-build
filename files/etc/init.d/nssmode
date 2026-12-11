@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# 开机按 nssmode.global.mode 应用一次互斥状态。
+# START=98：晚于各网络/模块初始化，早于需要联网的服务
+START=98
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	# 后台执行，避免阻塞 procd
+	( sleep 8; /usr/sbin/nssmode apply >/tmp/nssmode.boot.log 2>&1 ) &
+}
+
+boot() {
+	start "$@"
+}
