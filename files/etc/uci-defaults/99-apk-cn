@@ -1,0 +1,51 @@
+#!/bin/sh
+# 首次启动：把 apk 源指向本机缓存代理（nginx 127.0.0.1:8090），并加每周预热任务
+# 说明：索引与包均走本机缓存；首次慢、之后命中 /srv/media/apk-cache；签名仍是官方 key
+set -e
+
+ARCH=$(. /etc/os-release 2>/dev/null; echo "${OPENWRT_ARCH:-aarch64_cortex-a53}")
+TARGET=$(cat /etc/openwrt_release 2>/dev/null | sed -n "s/^DISTRIB_TARGET='\(.*\)'/\1/p")
+[ -n "$TARGET" ] || TARGET=qualcommax/ipq60xx
+P=http://127.0.0.1:8090/snapshots
+
+mkdir -p /srv/media/apk-cache/nginx
+
+# 只在本机缓存代理可达时改写（避免把系统改到坏源）
+if ! curl -sf -m 5 -o /dev/null "$P/packages/$ARCH/base/packages.adb"; then
+    echo "apk-cn: proxy not reachable yet, keep default feeds"; exit 0
+fi
+
+cat > /etc/apk/repositories.d/distfeeds.list <<EOF
+# 经本机缓存代理（nginx 127.0.0.1:8090）；索引 7 天有效，包按需缓存
+$P/targets/$TARGET/packages/packages.adb
+$P/packages/$ARCH/base/packages.adb
+$P/packages/$ARCH/luci/packages.adb
+$P/packages/$ARCH/packages/packages.adb
+$P/packages/$ARCH/routing/packages.adb
+$P/packages/$ARCH/telephony/packages.adb
+$P/packages/$ARCH/video/packages.adb
+EOF
+
+# 每周日 03:30 刷新索引 + 预热常用包（只填缓存，不保留文件）
+cat > /usr/sbin/apk-cache-warm <<'EOS'
+#!/bin/sh
+LOG=/srv/media/logs/apk-cache.log
+mkdir -p "$(dirname "$LOG")"
+{ echo "== $(date '+%F %T') warm start"; apk update; } >>"$LOG" 2>&1
+D=/tmp/apkwarm; rm -rf "$D"; mkdir -p "$D"
+PKGS="htop nano curl bash rsync socat tcpdump iperf3 lsof ncdu unzip tar zstd lz4 openssh-sftp-server luci-app-dockerman luci-app-store luci-lib-taskd luci-lib-xterm taskd"
+apk fetch --no-progress -o "$D" $PKGS >>"$LOG" 2>&1
+rm -rf "$D"
+echo "== $(date '+%F %T') warm done, cache=$(du -sh /srv/media/apk-cache 2>/dev/null | cut -f1)" >>"$LOG"
+EOS
+chmod +x /usr/sbin/apk-cache-warm
+
+CRON=/etc/crontabs/root
+mkdir -p /etc/crontabs
+touch "$CRON"
+grep -q apk-cache-warm "$CRON" || echo '30 3 * * 0 /usr/sbin/apk-cache-warm' >> "$CRON"
+/etc/init.d/cron enable >/dev/null 2>&1 || true
+/etc/init.d/cron restart >/dev/null 2>&1 || true
+
+echo "apk-cn: feeds -> local cache proxy; weekly warm at Sun 03:30"
+exit 0
