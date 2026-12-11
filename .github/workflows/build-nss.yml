@@ -40,7 +40,7 @@ jobs:
       - name: 安装依赖
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+          sudo apt-get install -y zstd zstd-dev >/dev/null 2>&1 || true; apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
             gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-dev rsync unzip zlib1g-dev \
             file wget curl subversion device-tree-compiler swig libelf-dev || true
           df -h /
@@ -181,6 +181,21 @@ jobs:
           echo "== 关键项:"
           grep -E 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud|CONFIG_PACKAGE_kmod-fwx|CONFIG_PACKAGE_fwxd|CONFIG_PACKAGE_dockerd|CONFIG_PACKAGE_luci-app-dockerman|CONFIG_PACKAGE_kmod-qca-nss-drv=|CONFIG_PACKAGE_kmod-qca-nss-ecm=|CONFIG_PACKAGE_qca-nss-clients=|CONFIG_PACKAGE_nss-firmware=' .config || true
 
+      - name: 快速探针：qca-ssdk prepare（失败就立刻停，不白跑 1 小时）
+        run: |
+          cd openwrt
+          set +e
+          make package/kernel/qca-ssdk/prepare V=s 2>&1 | tee /tmp/ssdk_prep.log | tail -60
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            echo '::error::qca-ssdk prepare failed rc='$rc
+            ls -l dl/ | grep -i qca-ssdk || true
+            exit 1
+          fi
+          echo 'qca-ssdk prepare OK'
+          ls -l build_dir/target-*/qca-ssdk-*/ | head -5 || true
+
       - name: 校验 NSS 与设备符号（防止白跑）
         run: |
           cd openwrt
@@ -317,7 +332,9 @@ jobs:
             grep -nE "failed to build|build failed" /tmp/build.log | tail -10 || true
             make -j1 world V=s 2>&1 | tail -120 || true
             echo '=== qca-ssdk 详细日志 ==='
-            make -C package/kernel/qca-ssdk compile V=s 2>&1 | tail -60 || true
+            make package/kernel/qca-ssdk/compile V=s 2>&1 | tail -80 || true
+            echo '=== prepare log tail ==='
+            tail -30 /tmp/ssdk_prep.log 2>/dev/null || true
             ls -l dl/ | grep -i qca-ssdk || true
             exit 1
           fi
