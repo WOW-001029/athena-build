@@ -1,0 +1,22 @@
+#!/bin/sh
+# 避免「同类服务抢端口」的默认状态（稳定优先）
+# 1) SMB：本固件默认用 samba4（/etc/init.d/samba4）；ksmbd 若也装了，默认保持关闭，避免抢 445。
+# 2) 如有多个 DHCP/DNS 以外的新服务，一律不自动 enable，由用户在 LuCI 手动开。
+set -u
+
+# ksmbd：装了也先关掉（要切到 ksmbd 时在 LuCI 里关 samba4 再启 ksmbd）
+if [ -x /etc/init.d/ksmbd ]; then
+    /etc/init.d/ksmbd stop  >/dev/null 2>&1
+    /etc/init.d/ksmbd disable >/dev/null 2>&1
+    echo "99-no-conflict: ksmbd disabled (samba4 is default)" >> /tmp/no-conflict.log
+fi
+
+# usbip：默认不启动
+for s in usbipd; do
+    [ -x /etc/init.d/$s ] && /etc/init.d/$s disable >/dev/null 2>&1
+done
+
+# batman-adv：不自动建接口，避免和现有 bridge/VLAN 冲突
+uci -q delete network.bat0 2>/dev/null || true
+
+exit 0
