@@ -1,0 +1,9 @@
+name: tvprobe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: hello
+        run: echo hello-tvprobe && uname -m
