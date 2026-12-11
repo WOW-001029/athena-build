@@ -1,0 +1,35 @@
+#!/bin/sh
+# 首次启动：把升级前保存的包清单自动装回（走本机 apk 缓存代理，很快）
+# 这样 sysupgrade 后"配置保留 + 插件自动补回"，接近安卓式升级体验
+set -u
+STATE=/srv/emmc/state
+LOG=/srv/media/logs/pkgs.log
+mkdir -p "$(dirname "$LOG")" 2>/dev/null
+
+[ -f "$STATE/world.list" ] || { echo "restore-pkgs: no world.list, skip" >> "$LOG"; exit 0; }
+
+# 等网络/缓存代理就绪（最多 60s），否则装不了
+i=0
+while [ $i -lt 30 ]; do
+  if apk update >/dev/null 2>&1 || [ -d /var/cache/apk ]; then break; fi
+  i=$((i+1)); sleep 2
+done
+
+miss=""
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  if apk info -e "$p" >/dev/null 2>&1; then continue; fi
+  if apk add "$p" >>"$LOG" 2>&1; then
+    echo "$(date '+%F %T') restored $p" >> "$LOG"
+  else
+    miss="$miss $p"
+  fi
+done < "$STATE/world.list"
+
+[ -n "$miss" ] && echo "$(date '+%F %T') failed:$miss" >> "$LOG"
+# 每天存一次已装包清单（供下次升级后自动补回）
+grep -q save-pkgs /etc/crontabs/root 2>/dev/null ||     echo "20 4 * * * /usr/sbin/save-pkgs >/dev/null 2>&1" >> /etc/crontabs/root
+/etc/init.d/cron restart 2>/dev/null
+
+echo "$(date '+%F %T') restore done" >> "$LOG"
+exit 0
