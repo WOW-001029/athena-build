@@ -1,0 +1,330 @@
+name: build-athena-nss
+
+# NSS 变体：FanchmWrt 源码树 + 移植 LibWrt 的 QSDK 12.5 NSS 栈
+# 产物带 nssmode 互斥开关（NSS 硬件加速 <-> fwx 统计）
+on:
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: '跳过冒烟测试'
+        required: false
+        default: '1'
+
+permissions:
+  contents: write
+
+jobs:
+  nss:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          uname -a; nproc; free -m; df -h /
+
+      - name: 释放 runner 磁盘
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup /opt/az /usr/lib/android-sdk \
+            /usr/share/miniconda /opt/hostedtoolcache 2>/dev/null || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /tmp/* 2>/dev/null || true
+          df -h /
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-dev rsync unzip zlib1g-dev \
+            file wget curl subversion device-tree-compiler swig libelf-dev || true
+          df -h /
+
+      - name: 克隆 FanchmWrt 源码
+        run: |
+          git clone --depth 1 -b fanchmwrt-26.05 https://github.com/fanchmwrt/fanchmwrt-snapshot.git openwrt
+          cd openwrt && git log --oneline -1
+          ls -l target/linux/qualcommax/dts/ipq6010-re-cs-02.dts
+
+      - name: 移植 LibWrt 的 NSS 内核补丁（0600/0602/0603 系列）
+        run: |
+          set -e
+          git clone --depth 1 --filter=blob:none --sparse -b 25.12-nss https://github.com/LiBwrt/LibWrt.git /tmp/libwrt
+          cd /tmp/libwrt
+          git sparse-checkout set target/linux/qualcommax/patches-6.12 target/linux/qualcommax/files
+          echo "== LiBwrt NSS 补丁候选:"
+          ls target/linux/qualcommax/patches-6.12/ | grep -iE 'nss|ecm|ssdk|0600|0602|0603' || true
+
+          cd "$GITHUB_WORKSPACE/openwrt"
+          copied=0
+          for f in /tmp/libwrt/target/linux/qualcommax/patches-6.12/*; do
+            b=$(basename "$f")
+            case "$b" in
+              0600-*|0601-*|0602-*|0603-*|0604-*|0605-*|0606-*)
+                if [ ! -e "target/linux/qualcommax/patches-6.12/$b" ]; then
+                  cp "$f" "target/linux/qualcommax/patches-6.12/$b"; copied=$((copied+1))
+                fi
+                ;;
+            esac
+          done
+          echo "copied=$copied"
+          echo "::notice::已移植 NSS 补丁 $copied 个"
+          # --- 移植 qualcommax/files 覆盖层（NSS 必需：skb_recycle / skbuff_notifier / dscpremark_ext）---
+          mkdir -p openwrt/target/linux/qualcommax/files
+          for nf in include/net/netfilter/nf_conntrack_dscpremark_ext.h net/netfilter/nf_conntrack_dscpremark_ext.c net/core/skbuff_recycle.c net/core/skbuff_recycle.h net/core/skbuff_notifier.c net/core/skbuff_notifier.h net/core/skbuff_debug.c net/core/skbuff_debug.h include/dt-bindings/net/qcom-ipq-ess.h; do
+            mkdir -p "openwrt/target/linux/qualcommax/files/$(dirname "$nf")"
+            curl -fsSL --retry 3 -o "openwrt/target/linux/qualcommax/files/$nf" "https://raw.githubusercontent.com/LiBwrt/LiBwrt/25.12-nss/target/linux/qualcommax/files/$nf" || curl -fsSL --retry 3 -o "openwrt/target/linux/qualcommax/files/$nf" "https://ghfast.top/https://raw.githubusercontent.com/LiBwrt/LiBwrt/25.12-nss/target/linux/qualcommax/files/$nf"
+          done
+          echo "== files overlay:"; find openwrt/target/linux/qualcommax/files -type f | sed "s|.*/files/||" | sort
+          test -s openwrt/target/linux/qualcommax/files/include/net/netfilter/nf_conntrack_dscpremark_ext.h || { echo "::error::dscpremark header missing"; exit 1; }
+          test -s openwrt/target/linux/qualcommax/files/net/core/skbuff_recycle.c || { echo "::error::skbuff_recycle missing"; exit 1; }
+
+
+          # ---- 剥离 GRE 相关 Hunk ----
+          # FanchmWrt 26.05 的 net/ipv4/ip_gre.c 与 LiBwrt 基线不同，
+          # 0600-1 里 ip_gre 的 3 个 hunk 有 2 个打不上（导致整条补丁失败）。
+          # ECM 的 GRE offload 与本机无关（不用 GRE 隧道），整段去掉。
+          # 注意：LiBwrt 的补丁是 quilt 格式（`--- a/...`），没有 `diff --git` 行。
+          for f in target/linux/qualcommax/patches-6.12/060*.patch; do
+            grep -q "ip_gre.c" "$f" || continue
+            before=$(wc -l < "$f")
+            awk '
+              /^--- a\// {
+                p = $2; sub(/^a\//, "", p); sub(/[ \t].*$/, "", p)
+                skip = (p ~ /(^|\/)ip6?_gre\.c$/)
+                if (skip) print "  drop " p > "/dev/stderr"
+              }
+              !skip { print }
+            ' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+            echo "$(basename "$f"): $before -> $(wc -l < "$f") lines"
+          done
+          echo "== 剥离后检查:"
+          grep -l "ip_gre.c" target/linux/qualcommax/patches-6.12/060*.patch 2>/dev/null || echo "no ip_gre left"
+
+          # ---- 丢弃 bonding/LAG 相关补丁 ----
+          # 0600-4（ECM 的 bonding-over-LAG 钩子）在 FanchmWrt 的 bond_3ad.c/bond_main.c 上打不上；
+          # qca-nss-ecm 的 Makefile 里 bonding 支持是 `ifneq ($(CONFIG_PACKAGE_kmod-bonding),)` 才开，
+          # 我们的 .config 不编 kmod-bonding，所以整条丢掉不影响 ECM 链接。
+          rm -f target/linux/qualcommax/patches-6.12/0600-4-*.patch
+          ls target/linux/qualcommax/patches-6.12/ | grep -E '^060' || true
+
+          ls target/linux/qualcommax/patches-6.12/ | grep -c . || true
+
+      - name: 追加 nss-packages feed
+        run: |
+          cd openwrt
+          cp "$GITHUB_WORKSPACE/feeds.conf" feeds.conf
+          grep -q nss_packages feeds.conf || echo 'src-git nss_packages https://github.com/laipeng668/nss-packages.git;NSS-LibWrt' >> feeds.conf
+          tail -3 feeds.conf
+          ./scripts/feeds update -a 2>&1 | tail -8
+          ./scripts/feeds install -a 2>&1 | tail -8
+          echo "== NSS 包是否就位:"
+          for p in qca-nss-drv qca-nss-ecm qca-nss-clients nss-firmware; do
+            if [ -d "package/feeds/nss_packages/$p" ]; then echo "OK $p"; else echo "MISSING $p"; fi
+          done
+
+      - name: 内置 docker-compose 静态插件（避免 Go 源包拉 golang-bootstrap）
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/files/usr/libexec/docker/cli-plugins"
+          OUT="$GITHUB_WORKSPACE/files/usr/libexec/docker/cli-plugins/docker-compose"
+          for U in \
+            "https://ghfast.top/https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-aarch64" \
+            "https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-aarch64" ; do
+            echo "try $U"
+            if curl -fsSL --max-time 240 "$U" -o /tmp/dc && [ -s /tmp/dc ]; then break; fi
+          done
+          test -s /tmp/dc || { echo "::error::docker-compose 下载失败"; exit 1; }
+          chmod +x /tmp/dc
+          mv /tmp/dc "$OUT"
+          ls -l "$OUT"
+          "$OUT" version || echo "::warning::docker-compose 无法在本机执行（交叉架构正常）"
+
+      - name: 注入固件自带文件（files/）
+        run: |
+          cd openwrt
+          mkdir -p files
+          if [ -d "$GITHUB_WORKSPACE/files" ]; then cp -a "$GITHUB_WORKSPACE/files/." files/; fi
+          chmod +x files/etc/uci-defaults/* files/usr/sbin/* files/etc/init.d/* 2>/dev/null || true
+          test -x files/usr/sbin/nssmode && echo "nssmode OK" || { echo "::error::nssmode 缺失"; exit 1; }
+
+      - name: 补齐缺失的 libffi 包（python3/samba4 依赖）
+        run: |
+          cd openwrt
+          if [ -d package/libs/libffi ] || [ -d feeds/packages/libs/libffi ]; then
+            echo "libffi 已存在"
+          else
+            git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/openwrt.git /tmp/ow
+            git -C /tmp/ow sparse-checkout set package/libs/libffi
+            mkdir -p package/libs
+            cp -a /tmp/ow/package/libs/libffi package/libs/libffi
+            test -f package/libs/libffi/Makefile || { echo "::error::libffi 复制失败"; exit 1; }
+          fi
+
+      - name: 生成 .config（base + docker + nss）
+        run: |
+          cd openwrt
+          cp "$GITHUB_WORKSPACE/configs/base.config" .config
+          cat "$GITHUB_WORKSPACE/configs/docker.config" >> .config
+          cat "$GITHUB_WORKSPACE/configs/nss.config" >> .config
+          make defconfig 2>&1 | tail -15
+          if awk '!/^#/ && NF && index($0,"=")==0 {print "BAD-LINE: " $0; bad=1} END{exit bad}' .config; then
+            echo "config 语法 OK"
+          else
+            echo "::error::.config 缺少「=」"; exit 1
+          fi
+          echo "== 关键项:"
+          grep -E 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud|CONFIG_PACKAGE_kmod-fwx|CONFIG_PACKAGE_fwxd|CONFIG_PACKAGE_dockerd|CONFIG_PACKAGE_luci-app-dockerman|CONFIG_PACKAGE_kmod-qca-nss-drv=|CONFIG_PACKAGE_kmod-qca-nss-ecm=|CONFIG_PACKAGE_qca-nss-clients=|CONFIG_PACKAGE_nss-firmware=' .config || true
+
+      - name: 校验 NSS 与设备符号（防止白跑）
+        run: |
+          cd openwrt
+          fail=0
+          grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y' .config || { echo "::error::设备符号未生效"; fail=1; }
+          for s in 'CONFIG_PACKAGE_kmod-qca-nss-drv=y' 'CONFIG_PACKAGE_kmod-qca-nss-ecm=y'; do
+            grep -q "^$s\$" .config || { echo "::error::缺少 $s（NSS 栈没进来）"; fail=1; }
+          done
+          [ "$fail" = 0 ] || { grep -E 'NSS|nss' .config | head -20; exit 1; }
+          echo "符号校验 OK"
+
+      - name: 预检并自动修复内核补丁冲突（快速失败 + 自愈）
+        run: |
+          cd openwrt
+          set +e
+          PATCHES=target/linux/qualcommax/patches-6.12
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            echo "===== 预检第 $attempt 轮 ====="
+            make target/linux/clean >/dev/null 2>&1 || true
+            make target/linux/prepare -j1 V=s > /tmp/prep.log 2>&1
+            rc=$?
+            if ! grep -qE "Patch failed|Hunk #[0-9]+ FAILED|does not apply" /tmp/prep.log; then
+              echo "== 无补丁冲突（rc=$rc），进入正式编译"
+              tail -3 /tmp/prep.log
+              break
+            fi
+            FAILED_PATCH=$(grep -oE "Please fix [^ ]+\.patch" /tmp/prep.log | tail -1 | awk '{print $3}')
+            FAILED_FILE=$(grep -B4 "Hunk #[0-9]+ FAILED" /tmp/prep.log | grep -oE "patching file [^ ]+" | tail -1 | awk '{print $3}')
+            echo "冲突: patch=$FAILED_PATCH file=$FAILED_FILE"
+            if [ -z "$FAILED_PATCH" ] || [ ! -f "$FAILED_PATCH" ]; then
+              echo "::error::无法定位失败补丁，终止"; tail -40 /tmp/prep.log; exit 1
+            fi
+            if [ -n "$FAILED_FILE" ]; then
+              awk -v tgt="$FAILED_FILE" '
+                /^--- a\// { p=$2; sub(/^a\//,"",p); sub(/[ 	].*$/,"",p); skip=(p==tgt) }
+                !skip { print }
+              ' "$FAILED_PATCH" > "$FAILED_PATCH.tmp" && mv "$FAILED_PATCH.tmp" "$FAILED_PATCH"
+              echo "已从 $(basename "$FAILED_PATCH") 中剥离 $FAILED_FILE"
+              if ! grep -q '^--- a/' "$FAILED_PATCH"; then
+                echo "补丁已空，删除 $(basename "$FAILED_PATCH")"; rm -f "$FAILED_PATCH"
+              fi
+            else
+              echo "无法定位失败文件，整条删除 $(basename "$FAILED_PATCH")"; rm -f "$FAILED_PATCH"
+            fi
+            if [ "$attempt" = "10" ]; then echo "::error::补丁冲突超过 10 轮，终止"; exit 1; fi
+          done
+
+      - name: 修正 kmod-ipt-ipopt 依赖（NSS 补丁让 xt_DSCP 引用 nf_conntrack 符号）
+        run: |
+          set -e
+          cd openwrt
+          F=package/kernel/linux/modules/netfilter.mk
+          test -f "$F" || { echo "::error::找不到 $F"; exit 1; }
+          if grep -A8 'define KernelPackage/ipt-ipopt' "$F" | grep -q 'kmod-nf-conntrack'; then
+            echo "已打过补丁"
+          else
+            awk '
+              /^define KernelPackage.ipt-ipopt/ { inb=1 }
+              { print }
+              inb==1 && /AddDepends.ipt/ { print "  DEPENDS+=+kmod-nf-conntrack"; inb=0 }
+            ' "$F" > "$F.new"
+            mv "$F.new" "$F"
+          fi
+          echo "== ipt-ipopt 块："
+          grep -A8 'define KernelPackage/ipt-ipopt' "$F"
+          grep -A8 'define KernelPackage/ipt-ipopt' "$F" | grep -q 'kmod-nf-conntrack' || { echo "::error::ipt-ipopt 依赖未打上"; exit 1; }
+
+      - name: 把 NSS 覆盖层文件写入内核树（LINUX_DIR，直接下载，避免源树被清理）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          LD=$(ls -d build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.12.* 2>/dev/null | head -1)
+          if [ -z "$LD" ]; then echo "::error::找不到内核工作目录"; exit 1; fi
+          echo "LINUX_DIR=$LD"
+          for nf in include/net/netfilter/nf_conntrack_dscpremark_ext.h net/netfilter/nf_conntrack_dscpremark_ext.c net/core/skbuff_recycle.c net/core/skbuff_recycle.h net/core/skbuff_notifier.c net/core/skbuff_notifier.h net/core/skbuff_debug.c net/core/skbuff_debug.h; do
+            mkdir -p "$LD/$(dirname "$nf")"
+            curl -fsSL --retry 3 -o "$LD/$nf" "https://raw.githubusercontent.com/LiBwrt/LiBwrt/25.12-nss/target/linux/qualcommax/files/$nf" || curl -fsSL --retry 3 -o "$LD/$nf" "https://ghfast.top/https://raw.githubusercontent.com/LiBwrt/LiBwrt/25.12-nss/target/linux/qualcommax/files/$nf"
+          done
+          grep -q "nf_conntrack_dscpremark_ext.o" "$LD/net/netfilter/Makefile" || echo "nf_conntrack-\$(CONFIG_NF_CONNTRACK_DSCPREMARK_EXT) += nf_conntrack_dscpremark_ext.o" >> "$LD/net/netfilter/Makefile"
+          echo "== 内核树内检查:"; ls -l "$LD/include/net/netfilter/nf_conntrack_dscpremark_ext.h" "$LD/net/netfilter/nf_conntrack_dscpremark_ext.c" "$LD/net/core/skbuff_recycle.c" "$LD/net/core/skbuff_notifier.c"
+          test -s "$LD/include/net/netfilter/nf_conntrack_dscpremark_ext.h" || { echo "::error::同步失败"; exit 1; }
+          # 快速门禁：0606-1 必须提供 br_fdb_find_vid_by_mac，否则 ECM 必挂（省 5 小时）
+          if grep -q 'br_fdb_find_vid_by_mac' "$LD/include/linux/if_bridge.h"; then
+            echo "OK: br_fdb_find_vid_by_mac 存在"
+          else
+            echo "::error::0606-1 未生效，br_fdb_find_vid_by_mac 缺失（qca-nss-ecm 会编不过）"
+            ls target/linux/qualcommax/patches-6.12/ | grep 0606 || true
+            exit 1
+          fi
+      - name: 下载源码
+        run: cd openwrt && make -j$(nproc) download 2>&1 | tail -15 || true
+
+      - name: 让 NSS 模块不再自动加载（补 include/kernel.mk）
+        run: |
+          cd openwrt
+          echo 'aW1wb3J0IGlvCnA9J2luY2x1ZGUva2VybmVsLm1rJwpzPWlvLm9wZW4ocCkucmVhZCgpCm9sZD0nZGVmaW5lIE1vZHVsZUF1dG9Mb2FkCiAgJChpZiAkKDUpLCBcJwpuZXc9J2RlZmluZSBNb2R1bGVBdXRvTG9hZAogICQoaWYgJChmaWx0ZXIgcWNhLW5zcy1kcnYgcWNhLW5zcy1kcCBxY2EtbnNzLWVjbSwkKDEpKSwsJChpZiAkKDUpLCBcJwphc3NlcnQgb2xkIGluIHMsICdoZWFkIG5vdCBmb3VuZCcKaW8ub3BlbihwLCd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCxuZXcsMSkpCnByaW50KCdwYXRjaGVkIGtlcm5lbC5taycpCg==' | base64 -d > /tmp/patch_km.py
+          python3 /tmp/patch_km.py
+          grep -A2 'define ModuleAutoLoad' include/kernel.mk
+
+      - name: 兜底删除 NSS 自动加载条目（并核对）
+        run: |
+          cd openwrt
+          ROOT=$(ls -d build_dir/target-*/root-* 2>/dev/null | head -1)
+          echo "TARGET_DIR=$ROOT"
+          if [ -n "$ROOT" ]; then
+            ls -1 "$ROOT"/etc/modules.d/ 2>/dev/null | grep -i nss || echo 'before: no nss entry'
+            rm -f "$ROOT"/etc/modules.d/*qca-nss* "$ROOT"/etc/modules.d/*nss* 2>/dev/null || true
+            ls -1 "$ROOT"/etc/modules.d/ 2>/dev/null | grep -i nss || echo 'after: no nss entry'
+          fi
+      - name: 编译
+        shell: bash
+        run: |
+          set -o pipefail
+          cd openwrt
+          set +e
+          df -h / | tail -1; free -m | head -2
+          make -j$(nproc) world 2>&1 | tee /tmp/build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -nE "Error [0-9]+|error:|ERROR:" /tmp/build.log | tail -40 || true
+            grep -nE "failed to build|build failed" /tmp/build.log | tail -10 || true
+            make -j1 world V=s 2>&1 | tail -120 || true
+            exit 1
+          fi
+          echo "编译成功"
+
+      - name: 收集产物
+        run: |
+          cd openwrt
+          mkdir -p /tmp/out
+          cp -v bin/targets/qualcommax/ipq60xx/*jdcloud*sysupgrade.bin /tmp/out/ 2>/dev/null || true
+          cp -v bin/targets/qualcommax/ipq60xx/*jdcloud*factory.bin /tmp/out/ 2>/dev/null || true
+          cp -v bin/targets/qualcommax/ipq60xx/*jdcloud*initramfs* /tmp/out/ 2>/dev/null || true
+          cp -v bin/targets/qualcommax/ipq60xx/*.manifest /tmp/out/ 2>/dev/null || true
+          cp -v bin/targets/qualcommax/ipq60xx/sha256sums /tmp/out/ 2>/dev/null || true
+          cp -v .config /tmp/out/config.nss 2>/dev/null || true
+          cp -v /tmp/build.log /tmp/out/build-nss.log 2>/dev/null || true
+          ls -lh /tmp/out
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: athena-nss-${{ github.run_number }}
+          name: athena NSS build ${{ github.run_number }}
+          body: |
+            NSS 变体（QSDK 12.5）：移植 LibWrt 0600/0602/0603 补丁 + nss-packages feed。
+            内置 `nssmode` 互斥开关：LuCI「服务 → NSS / 统计 切换」。
+          files: /tmp/out/*
+          fail_on_unmatched_files: false
+
