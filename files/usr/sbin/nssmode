@@ -1,0 +1,103 @@
+#!/bin/sh
+# nssmode —— NSS 硬件加速 与 fwx 统计 的运行时互斥开关
+#
+#   nssmode status   输出 JSON（供 LuCI 页读取）
+#   nssmode nss      停 fwx（统计）→ 启 NSS/ECM 硬件加速
+#   nssmode stats    停 NSS/ECM → 启 fwx（统计）
+#   nssmode apply    按 uci 里记住的 mode 应用一次（开机/切模式后调用）
+#
+# 原理：NSS/ECM offload 走硬件快速路径，绕过 netfilter，
+#       fwx.ko 的 PRE_ROUTING 钩子看不到转发流量（活跃网址/应用统计失效）。
+#       两者只能二选一，所以两边都用 enable/disable 让"记住的那个"开机自启。
+
+CFG_MODE=$(uci -q get nssmode.global.mode)
+[ -z "$CFG_MODE" ] && CFG_MODE=stats
+
+svc_exists() { [ -x "/etc/init.d/$1" ]; }
+
+svc() { # svc <name> <start|stop|enable|disable>
+	svc_exists "$1" || return 1
+	/etc/init.d/"$1" "$2" >/dev/null 2>&1
+	return 0
+}
+
+svc_status() {
+	svc_exists "$1" || { echo absent; return; }
+	if /etc/init.d/"$1" status >/dev/null 2>&1; then echo running; else echo stopped; fi
+}
+
+mods_state() {
+	if grep -q "^$1 " /proc/modules 2>/dev/null; then echo loaded; else echo notloaded; fi
+}
+
+unload() { # $@ = 可能出现的模块名，全部尝试卸载
+	for m in "$@"; do rmmod "$m" >/dev/null 2>&1; done
+}
+
+nss_off() {
+	svc qca-nss-ecm stop
+	svc qca-nss-clients stop
+	svc qca-nss-drv stop
+	svc qca-nss-ecm disable
+	svc qca-nss-clients disable
+	svc qca-nss-drv disable
+	unload ecm qca_nss_ecm qca-nss-ecm qca_nss_clients qca-nss-clients qca_nss_drv qca-nss-drv qca_nss_dp qca-nss-dp
+}
+
+nss_on() {
+	svc qca-nss-drv enable
+	svc qca-nss-clients enable
+	svc qca-nss-ecm enable
+	svc qca-nss-drv start
+	svc qca-nss-clients start
+	svc qca-nss-ecm start
+}
+
+fwx_off() {
+	svc fwx stop
+	svc fwx disable
+	unload fwx sfe_cm_fwx sfe_fwx
+}
+
+fwx_on() {
+	svc fwx enable
+	svc fwx start
+}
+
+set_mode() {
+	uci -q set nssmode.global.mode="$1"
+	uci -q commit nssmode
+	CFG_MODE="$1"
+}
+
+do_nss() { fwx_off; nss_on; set_mode nss; }
+do_stats() { nss_off; fwx_on; set_mode stats; }
+
+case "$1" in
+nss)
+	do_nss
+	echo "ok mode=nss（NSS 硬件加速已开，fwx 统计已停）"
+	;;
+stats)
+	do_stats
+	echo "ok mode=stats（fwx 统计已开，NSS/ECM 已停）"
+	;;
+apply)
+	if [ "$CFG_MODE" = "nss" ]; then do_nss; else do_stats; fi
+	echo "ok mode=$CFG_MODE（按记忆模式已应用）"
+	;;
+status | "")
+	printf '{"mode":"%s","nss_drv":"%s","nss_ecm":"%s","nss_dp":"%s","nss_clients":"%s","fwx":"%s","fwx_svc":"%s"}\n' \
+		"$CFG_MODE" \
+		"$(mods_state qca_nss_drv)" \
+		"$(mods_state ecm)" \
+		"$(mods_state qca_nss_dp)" \
+		"$(mods_state qca_nss_clients)" \
+		"$(mods_state fwx)" \
+		"$(svc_status fwx)"
+	;;
+*)
+	echo "usage: nssmode {status|nss|stats|apply}" >&2
+	exit 1
+	;;
+esac
