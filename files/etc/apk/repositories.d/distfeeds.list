@@ -1,0 +1,9 @@
+# 国内软件源：immortalwrt 25.12.0（USTC 镜像）— 依据 FanchmWrt 官方文档
+# 换源原因：官方 downloads.openwrt.org 慢且 snapshot 包常缺；immortalwrt 镜像包更全
+# 安装时需带 --allow-untrusted（immortalwrt 签名密钥不在本固件内）
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/targets/qualcommax/ipq60xx/packages/packages.adb
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/packages/aarch64_cortex-a53/base/packages.adb
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/packages/aarch64_cortex-a53/luci/packages.adb
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/packages/aarch64_cortex-a53/packages/packages.adb
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/packages/aarch64_cortex-a53/routing/packages.adb
+https://mirrors.ustc.edu.cn/immortalwrt/releases/25.12.0/packages/aarch64_cortex-a53/telephony/packages.adb
