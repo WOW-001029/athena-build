@@ -1,0 +1,17 @@
+#!/bin/sh
+# 首次启动 / 每次升级后：建立 nssmode 配置、装好开机钩子、应用记忆模式
+[ -f /etc/config/nssmode ] || {
+	uci -q batch <<-EOF
+		set nssmode.global=mode
+		set nssmode.global.mode='stats'
+	EOF
+	uci -q commit nssmode
+}
+
+# 开机钩子（保证重启后仍是你选的那个模式）
+chmod +x /etc/init.d/nssmode 2>/dev/null
+[ -x /etc/init.d/nssmode ] && /etc/init.d/nssmode enable 2>/dev/null
+
+# 应用一次（首启默认 stats；升级后按记忆模式）
+[ -x /usr/sbin/nssmode ] && /usr/sbin/nssmode apply >/dev/null 2>&1
+exit 0
