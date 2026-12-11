@@ -1,0 +1,19 @@
+{
+	"luci-app-nssmode": {
+		"description": "Grant access to NSS <-> fwx statistics toggle",
+		"read": {
+			"file": {
+				"/usr/sbin/nssmode status": [ "exec" ],
+				"/usr/sbin/nssmode": [ "exec" ]
+			},
+			"uci": [ "nssmode", "fwx" ]
+		},
+		"write": {
+			"file": {
+				"/usr/sbin/nssmode nss": [ "exec" ],
+				"/usr/sbin/nssmode stats": [ "exec" ]
+			},
+			"uci": [ "nssmode" ]
+		}
+	}
+}
