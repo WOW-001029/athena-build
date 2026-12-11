@@ -1,0 +1,6 @@
+#!/bin/sh
+# 内存保护：OpenClash 默认不启动（内核/规则吃内存），需要时在界面里手动开启
+/etc/init.d/openclash disable 2>/dev/null
+uci -q set openclash.config.enable='0'
+uci -q commit openclash
+exit 0
