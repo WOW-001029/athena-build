@@ -1,0 +1,18 @@
+#!/bin/sh
+# 记录当前已安装的「用户显式安装」包清单到持久分区（p19 /srv/emmc），
+# 供 sysupgrade 后由 99-restore-pkgs 自动装回 —— 近似"安卓式升级不丢插件"
+set -u
+STATE=/srv/emmc/state
+LOG=/srv/media/logs/pkgs.log
+mkdir -p "$STATE" "$(dirname "$LOG")" 2>/dev/null
+
+# apk world 输出形如 "htop 3.5.3-r1"；取包名
+apk world 2>/dev/null | awk '{print $1}' | grep -v '^$' | sort -u > "$STATE/world.list.new" || true
+if [ -s "$STATE/world.list.new" ]; then
+  mv -f "$STATE/world.list.new" "$STATE/world.list"
+  echo "$(date '+%F %T') world saved: $(wc -l < "$STATE/world.list") pkgs" >> "$LOG"
+fi
+
+# 同时保存仓库列表（便于换源后仍能装回）
+cp -f /etc/apk/repositories.d/*.list "$STATE/" 2>/dev/null || true
+exit 0
