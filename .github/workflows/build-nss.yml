@@ -273,6 +273,17 @@ jobs:
       - name: 下载源码
         run: cd openwrt && make -j$(nproc) download 2>&1 | tail -15 || true
 
+      - name: 确保 qca-ssdk 源码已下载（避免安装阶段瞬间失败）
+        run: |
+          cd openwrt
+          ls dl/ | grep -i qca-ssdk || echo 'before: no qca-ssdk tarball'
+          for i in 1 2 3; do
+            make -C package/kernel/qca-ssdk download V=s 2>&1 | tail -6
+            ls dl/qca-ssdk-* >/dev/null 2>&1 && break
+            sleep 5
+          done
+          ls -l dl/qca-ssdk-* || { echo '::error::qca-ssdk source download failed'; exit 1; }
+
       - name: 让 NSS 模块不再自动加载（补 include/kernel.mk）
         run: |
           cd openwrt
@@ -305,6 +316,9 @@ jobs:
             grep -nE "Error [0-9]+|error:|ERROR:" /tmp/build.log | tail -40 || true
             grep -nE "failed to build|build failed" /tmp/build.log | tail -10 || true
             make -j1 world V=s 2>&1 | tail -120 || true
+            echo '=== qca-ssdk 详细日志 ==='
+            make -C package/kernel/qca-ssdk compile V=s 2>&1 | tail -60 || true
+            ls -l dl/ | grep -i qca-ssdk || true
             exit 1
           fi
           echo "编译成功"
