@@ -1,0 +1,41 @@
+name: tvfetch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build static binaries
+        working-directory: tools/tvfetch
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -eux
+          go env -w GOPROXY=https://proxy.golang.org,direct
+          go mod tidy
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o tvfetch-linux-arm64 .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o tvfetch-linux-amd64 .
+          ls -l tvfetch-*
+          file tvfetch-linux-arm64 || true
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tvfetch-latest
+          name: tvfetch (uTLS fetcher)
+          body: "Chrome-fingerprint HTTP fetcher (static, CGO off). arm64 + amd64."
+          files: |
+            tools/tvfetch/tvfetch-linux-arm64
+            tools/tvfetch/tvfetch-linux-amd64
+          fail_on_unmatched_files: true
