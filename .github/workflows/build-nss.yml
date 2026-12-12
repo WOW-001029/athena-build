@@ -302,9 +302,9 @@ jobs:
       - name: 让 NSS 模块不再自动加载（补 include/kernel.mk）
         run: |
           cd openwrt
-          echo 'aW1wb3J0IGlvCnAgPSAnaW5jbHVkZS9rZXJuZWwubWsnCnMgPSBpby5vcGVuKHApLnJlYWQoKQpvbGQgPSAnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJyArIGNocigxMCkgKyAnICAkKGlmICQoNSksJwpuZXcgPSAnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJyArIGNocigxMCkgKyAnICAkKGlmICQoZmlsdGVyIHFjYS1uc3MtZHJ2IHFjYS1uc3MtZHAgcWNhLW5zcy1lY20sJCgxKSksLCQoaWYgJCg1KSwnCmFzc2VydCBvbGQgaW4gcywgJ2hlYWQgbm90IGZvdW5kJwppby5vcGVuKHAsICd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCwgbmV3LCAxKSkKcHJpbnQoJ3BhdGNoZWQga2VybmVsLm1rJykK' | base64 -d > /tmp/patch_km.py
+          echo 'aW1wb3J0IGlvCnAgPSAnaW5jbHVkZS9rZXJuZWwubWsnCnMgPSBpby5vcGVuKHApLnJlYWQoKQpvbGQgPSAnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJyArIGNocigxMCkgKyAnICAkKGlmICQoNSksJwpuZXcgPSAoJ2RlZmluZSBNb2R1bGVBdXRvTG9hZCcgKyBjaHIoMTApCiAgICAgICArICcgICQoaWYgJChmaWx0ZXIgcWNhLW5zcy1kcnYgcWNhLW5zcy1kcCBxY2EtbnNzLWVjbSwkKDEpKSwsJChpZiAkKDUpLCcpCmFzc2VydCBvbGQgaW4gcywgJ2hlYWQgbm90IGZvdW5kJwphc3NlcnQgcy5jb3VudChvbGQpID09IDEsICdoZWFkIG5vdCB1bmlxdWUnCnMyID0gcy5yZXBsYWNlKG9sZCwgbmV3LCAxKQp0YWlsX29sZCA9ICckKDIpL2V0Yy9tb2R1bGVzLWJvb3QuZC87KSknCmFzc2VydCBzMi5jb3VudCh0YWlsX29sZCkgPT0gMSwgJ3RhaWwgbm90IHVuaXF1ZScKczIgPSBzMi5yZXBsYWNlKHRhaWxfb2xkLCAnJCgyKS9ldGMvbW9kdWxlcy1ib290LmQvOykpKScsIDEpCmlvLm9wZW4ocCwgJ3cnKS53cml0ZShzMikKcHJpbnQoJ3BhdGNoZWQga2VybmVsLm1rJykKCiMg6Ieq5qOA77yaTW9kdWxlQXV0b0xvYWQg5Z2X5YaFICQoIOS4jiApIOW/hemhu+mFjeW5swpibGsgPSBzMi5zcGxpdCgnZGVmaW5lIE1vZHVsZUF1dG9Mb2FkJylbMV0uc3BsaXQoJ2VuZGVmJylbMF0Kb3AgPSBibGsuY291bnQoJyQoJykKY2wgPSBibGsuY291bnQoJyknKQpwcmludCgnb3Blbj0lZCBjbG9zZT0lZCcgJSAob3AsIGNsKSkKYXNzZXJ0IChvcCAtIGNsKSA9PSAoLTEpLCAnZGVsdGEgY2hhbmdlZCAtPiB1bmJhbGFuY2VkJwo=' | base64 -d > /tmp/patch_km.py
           python3 /tmp/patch_km.py
-          grep -A2 'define ModuleAutoLoad' include/kernel.mk
+          grep -A3 'define ModuleAutoLoad' include/kernel.mk; grep -c 'modules-boot.d/;)))' include/kernel.mk || true
 
       - name: 兜底删除 NSS 自动加载条目（并核对）
         run: |
