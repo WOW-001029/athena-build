@@ -43,11 +43,11 @@ uci -q commit wireless
 # ---------- root 密码 ----------
 printf 'PassWord\nPassWord\n' | passwd root >/dev/null 2>&1
 
-# ---------- 网络加速 + FullCone NAT ----------
+# ---------- 网络加速（Flow Offload）；FullCone 默认关闭 ----------
 uci -q set firewall.@defaults[0].flow_offloading='1'
 uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-uci -q set firewall.@defaults[0].fullcone='1'
-uci -q set firewall.@defaults[0].fullcone6='1'
+uci -q set firewall.@defaults[0].fullcone='0'
+uci -q set firewall.@defaults[0].fullcone6='0'
 uci -q commit firewall
 
 exit 0
