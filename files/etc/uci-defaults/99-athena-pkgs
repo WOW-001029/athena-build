@@ -1,0 +1,18 @@
+#!/bin/sh
+# 首启安装随镜像携带的 apk（best-effort：失败不影响开机）
+D=/etc/athena-pkgs
+L=/tmp/athena-pkgs.log
+MARK=/etc/athena-pkgs/.installed
+[ -f "$MARK" ] && exit 0
+: > "$L"
+[ -d "$D" ] || exit 0
+for f in "$D"/*.apk; do
+  [ -f "$f" ] || continue
+  echo "== $(basename "$f")" >> "$L"
+  apk add --allow-untrusted "$f" >> "$L" 2>&1 || echo "FAIL $f" >> "$L"
+done
+if [ -f "$D/athena-led" ]; then
+  printf '\xef\xbb\xbf' >/dev/null
+fi
+touch "$MARK"
+exit 0
