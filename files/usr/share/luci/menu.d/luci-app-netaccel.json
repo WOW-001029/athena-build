@@ -1,0 +1,15 @@
+{
+	"admin/services/netaccel": {
+		"title": "网络加速",
+		"order": 28,
+		"action": {
+			"type": "view",
+			"path": "netaccel/overview"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-netaccel"
+			]
+		}
+	}
+}
