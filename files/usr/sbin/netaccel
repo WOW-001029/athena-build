@@ -1,0 +1,18 @@
+#!/bin/sh
+# 软件流量分载 / 统计 二选一（只改 uci + fw4 restart，不卸载任何内核模块）
+fw() { uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0; }
+case "$1" in
+  status)
+    on=$(fw)
+    sw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+    printf '{"flow_offload":"%s","flow_offload_hw":"%s","bbr":"%s"}\n' "$on" "$sw" "$(grep -q bbr /proc/sys/net/ipv4/tcp_available_congestion_control && echo yes || echo no)"
+    ;;
+  on|off)
+    v=0; [ "$1" = "on" ] && v=1
+    uci -q set firewall.@defaults[0].flow_offloading="$v"
+    uci -q commit firewall
+    fw4 restart >/dev/null 2>&1
+    echo "已$( [ "$v" = "1" ] && echo 开启 || echo 关闭 )软件流量分载"
+    ;;
+  *) echo "用法: netaccel status|on|off";;
+esac
