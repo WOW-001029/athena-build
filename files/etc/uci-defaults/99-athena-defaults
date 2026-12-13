@@ -1,0 +1,50 @@
+#!/bin/sh
+# 首启默认值：WiFi / LAN / 加速 / FullCone
+# 只在首次启动生效（uci-defaults 机制），之后用户改动不会被覆盖。
+
+# ---------- LAN ----------
+uci -q set network.lan.ipaddr='192.168.100.1'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q commit network
+
+# ---------- WiFi：三个射频统一 SSID ----------
+WSSID='CMCC-1304'
+WKEY='15988604151'
+
+for dev in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
+	uci -q set wireless.$dev.country='CN'
+	uci -q set wireless.$dev.channel='auto'
+	band=$(uci -q get wireless.$dev.band)
+	if [ "$band" = "2g" ]; then
+		uci -q set wireless.$dev.htmode='HE20'
+	else
+		uci -q set wireless.$dev.htmode='HE80'
+	fi
+	uci -q set wireless.$dev.disabled='0'
+done
+
+for iface in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+	mode=$(uci -q get wireless.$iface.mode)
+	[ "$mode" = "ap" ] || continue
+	uci -q set wireless.$iface.ssid="$WSSID"
+	uci -q set wireless.$iface.encryption='psk2+ccmp'
+	uci -q set wireless.$iface.key="$WKEY"
+	uci -q set wireless.$iface.disabled='0'
+	# 802.11r 快速漫游
+	uci -q set wireless.$iface.ieee80211r='1'
+	uci -q set wireless.$iface.ft_over_ds='1'
+	uci -q set wireless.$iface.ft_psk_generate_local='1'
+	uci -q set wireless.$iface.ieee80211k='1'
+	uci -q set wireless.$iface.ieee80211v='1'
+	uci -q set wireless.$iface.bss_transition='1'
+done
+uci -q commit wireless
+
+# ---------- 网络加速 + FullCone NAT ----------
+uci -q set firewall.@defaults[0].flow_offloading='1'
+uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+uci -q set firewall.@defaults[0].fullcone='1'
+uci -q set firewall.@defaults[0].fullcone6='1'
+uci -q commit firewall
+
+exit 0
