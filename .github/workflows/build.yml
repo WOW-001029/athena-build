@@ -66,6 +66,14 @@ jobs:
           chmod +x files/etc/uci-defaults/* 2>/dev/null || true
           find files -type f | head -20
 
+      - name: 注入本地 package（turboacc 等）
+        run: |
+          cd openwrt
+          if [ -d "$GITHUB_WORKSPACE/package" ]; then
+            cp -a "$GITHUB_WORKSPACE/package/." package/
+            ls -1 package/luci-app-turboacc | head -5
+          fi
+
       - name: 补齐缺失的 libffi 包（python3/samba4 依赖）
         run: |
           cd openwrt
