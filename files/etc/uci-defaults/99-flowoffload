@@ -1,0 +1,8 @@
+#!/bin/sh
+# 默认开启软件流量分载（500M 宽带跑满）；如需 fwx 全量统计，在「网络加速」页关闭
+[ -f /etc/config/firewall ] && {
+  uci -q set firewall.@defaults[0].flow_offloading='1'
+  uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+  uci -q commit firewall
+}
+exit 0
