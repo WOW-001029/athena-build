@@ -1,8 +1,0 @@
-#!/bin/sh
-# 默认统计模式；NSS 模块不随开机加载
-[ -f /etc/config/nssmode ] || {
-  uci -q set nssmode.settings=settings
-  uci -q set nssmode.settings.mode='stats'
-  uci -q commit nssmode
-}
-exit 0
