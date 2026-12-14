@@ -21,6 +21,18 @@ start_service() {
 			[ $ok -eq 0 ] || touch $D/.installed
 		fi
 
+		# AdGuardHome：包默认 binpath=/usr/bin/AdGuardHome/AdGuardHome；内置核心在 /usr/bin/AdGuardHome
+		if [ -f /usr/bin/AdGuardHome ] && [ -f /etc/config/AdGuardHome ]; then
+			uci -q set AdGuardHome.AdGuardHome.binpath=/usr/bin/AdGuardHome
+			uci -q set AdGuardHome.AdGuardHome.workdir=/tmp/AdGuardHome
+			cfgp="$(uci -q get AdGuardHome.AdGuardHome.configpath)"
+			[ -z "$cfgp" ] && cfgp=/etc/adguardhome/adguardhome.yaml
+			mkdir -p /etc/adguardhome
+			[ ! -f "$cfgp" ] && [ -f /etc/AdGuardHome.yaml ] && cp /etc/AdGuardHome.yaml "$cfgp"
+			if [ -f "$cfgp" ]; then uci -q set AdGuardHome.AdGuardHome.configpath="$cfgp"; else uci -q set AdGuardHome.AdGuardHome.enabled=0; fi
+			uci -q commit AdGuardHome
+		fi
+		[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
 		# 菜单标题汉化（部分应用自带的 menu.d 只有英文）
 		M=/usr/share/luci/menu.d
 		zh() { [ -f "$1" ] && sed -i "s/\"title\": *\"$2\"/\"title\": \"$3\"/" "$1" 2>/dev/null; }

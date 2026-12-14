@@ -15,7 +15,7 @@ B=/srv/media/nss7/overlay-pre-nss7.tgz
 if [ -f "$B" ] && [ ! -f /etc/libtv/.restored ]; then
 	mkdir -p /tmp/ovr && tar xzf "$B" -C /tmp/ovr 2>/dev/null
 	for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
-		etc/AdGuardHome.yaml etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
+		etc/AdGuardHome.yaml etc/adguardhome etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
 		etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
 		etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
 		src="/tmp/ovr/upper/$p"; [ -e "$src" ] || continue
