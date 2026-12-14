@@ -1,0 +1,13 @@
+{
+	"admin/services/zerotier": {
+		"title": "零叠（ZeroTier）",
+		"order": 64,
+		"action": {
+			"type": "view",
+			"path": "zerotier/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-zerotier" ]
+		}
+	}
+}

@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# 开机后台恢复：等网络 -> 安装镜像自带 apk -> 保存已装包列表
+# 开机后台恢复：安装镜像自带 apk -> 汉化菜单标题 -> 启动 rpcd -> 保存已装包列表
 START=99
 STOP=10
 USE_PROCD=1
@@ -10,21 +10,30 @@ start_service() {
 		L=/tmp/restore-pkgs.log
 		D=/etc/athena-pkgs
 		: > $L
-		i=0
-		while [ $i -lt 30 ]; do
-			ping -c1 -W2 223.5.5.5 >/dev/null 2>&1 && break
-			ping -c1 -W2 119.29.29.29 >/dev/null 2>&1 && break
-			i=$((i+1)); sleep 10
-		done
-		echo "network_ready=$i" >> $L
+		echo "start $(date)" >> $L
 		if [ -d $D ] && [ ! -f $D/.installed ]; then
+			ok=1
 			for f in $D/*.apk; do
 				[ -f "$f" ] || continue
 				echo "== $(basename $f)" >> $L
-				timeout 90 apk add --allow-untrusted "$f" >> $L 2>&1 || echo "FAIL $f" >> $L
+				timeout 120 apk add --allow-untrusted "$f" >> $L 2>&1 || { echo "FAIL $f" >> $L; ok=0; }
 			done
-			touch $D/.installed
+			[ $ok -eq 0 ] || touch $D/.installed
 		fi
+
+		# 菜单标题汉化（部分应用自带的 menu.d 只有英文）
+		M=/usr/share/luci/menu.d
+		zh() { [ -f "$1" ] && sed -i "s/\"title\": *\"$2\"/\"title\": \"$3\"/" "$1" 2>/dev/null; }
+		zh $M/luci-app-athena-led.json "Athena LED" "雅典娜 LED 灯效"
+		zh $M/luci-app-lucky.json "Lucky" "Lucky 内网穿透"
+		zh $M/luci-app-dockerman.json "Dockerman JS" "Docker 容器管理"
+		zh $M/luci-app-uhttpd.json "uHTTPd" "uHTTPd 网页服务"
+		zh $M/luci-app-sqm.json "SQM QoS" "SQM 智能限速"
+		zh $M/luci-app-ddns.json "Dynamic DNS" "动态 DNS"
+		zh $M/luci-app-ttyd.json "Terminal" "终端"
+		zh $M/luci-app-upnp.json "UPnP IGD & PCP" "UPnP/IGD 端口映射"
+		/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
+
 		apk info -e openclash 2>/dev/null && { uci -q set openclash.config.enable=0; uci -q commit openclash; }
 		apk info > /etc/athena-pkgs.installed 2>/dev/null
 		echo DONE >> $L

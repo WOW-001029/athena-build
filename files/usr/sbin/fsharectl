@@ -1,0 +1,183 @@
+#!/bin/sh
+# 文件服务与网盘备份控制脚本（SMB / WebDAV / 夸克网盘备份 / 月度快照）
+BASE="${BASE:-http://127.0.0.1:5244}"
+CONF=/etc/libtv/ya.conf
+FSC=/etc/libtv/fs-share.conf
+CRONF=/etc/crontabs/root
+
+conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | head -1; }
+fs_get() { [ -f "$FSC" ] && sed -n "s/^$1=//p" "$FSC" | head -1; }
+fs_set() {
+	touch "$FSC"
+	if grep -q "^$1=" "$FSC" 2>/dev/null; then
+		sed -i "s|^$1=.*|$1=$2|" "$FSC"
+	else
+		echo "$1=$2" >> "$FSC"
+	fi
+}
+
+ya_login() {
+	_u=$(conf_get USER); _p=$(conf_get PASS)
+	T=$(curl -s --max-time 10 -H 'Content-Type: application/json' \
+		-d "{\"username\":\"$_u\",\"password\":\"$_p\"}" "$BASE/api/auth/login" \
+		| grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$T" ]
+}
+
+# cron_apply <tag> <command> <daily|weekly|monthly|off> [DOW|DAY] HH:MM
+cron_apply() {
+	_tag="$1"; _cmd="$2"; _freq="$3"
+	sed -i "/# $_tag/d" "$CRONF" 2>/dev/null
+	if [ "$_freq" = "off" ]; then
+		/etc/init.d/cron restart >/dev/null 2>&1
+		echo "ok 已关闭定时"
+		return 0
+	fi
+	case "$_freq" in
+		daily)   _t="$4"; _when="* * *" ;;
+		weekly)
+			_dow="$4"; _t="$5"
+			case "$_dow" in [1-7]) ;; *) echo "err 星期须为 1-7（7=周日）"; return 1 ;; esac
+			[ "$_dow" = "7" ] && _dow=0
+			_when="* * $_dow" ;;
+		monthly) _day="$4"; _t="$5"; _when="$_day * *" ;;
+		*) echo "err 频率须为 daily|weekly|monthly|off"; return 1 ;;
+	esac
+	case "$_t" in
+		[0-2][0-9]:[0-5][0-9]) ;;
+		*) echo "err 时间格式应为 HH:MM"; return 1 ;;
+	esac
+	_h=${_t%%:*}; _mi=${_t##*:}
+	mkdir -p /etc/crontabs
+	printf '%s %s %s %s >/dev/null 2>&1 # %s\n' "$_mi" "$_h" "$_when" "$_cmd" "$_tag" >> "$CRONF"
+	/etc/init.d/cron restart >/dev/null 2>&1
+	echo "ok 定时已生效：$_freq $_t"
+}
+
+smb_status() {
+	if pidof smbd >/dev/null 2>&1; then _run=1; else _run=0; fi
+	_port=0
+	grep -qs ':01BD ' /proc/net/tcp /proc/net/tcp6 && _port=1
+	_chk=$(uci get samba4.media.path 2>/dev/null)
+	_usr=$(uci get samba4.media.users 2>/dev/null)
+	_boot=$(ls /etc/rc.d/S*samba4 >/dev/null 2>&1 && echo 1 || echo 0)
+	printf 'SMB|%s|%s|%s|%s|%s\n' "$_run" "$_port" "${_chk:-/srv/media}" "${_usr:-share}" "$_boot"
+}
+
+do_backup() {
+	case "$1" in
+		run) shift
+			_src="${1:-$(fs_get BACKUP_SRC)}"; _src=${_src:-/etc/libtv}
+			_dst="${2:-$(fs_get BACKUP_DST)}"; _dst=${_dst:-/夸克网盘/备份}
+			/usr/sbin/bk-quark.sh "$_src" "$_dst" 2>&1 | tail -1 ;;
+		status)
+			[ -f /tmp/fshare-backup.json ] && cat /tmp/fshare-backup.json || echo '{"ok":null,"msg":"还没跑过备份"}' ;;
+		log) tail -n 20 /tmp/fshare-backup.log 2>/dev/null ;;
+		src) shift
+			[ -d "$1" ] || { echo "err 目录不存在"; exit 1; }
+			fs_set BACKUP_SRC "$1"; echo "ok 源目录 $1" ;;
+		dst) shift
+			fs_set BACKUP_DST "$1"; echo "ok 网盘目标 $1" ;;
+		cron) shift
+			_f="$1"; shift
+			if [ "$_f" != "off" ]; then fs_set BACKUP_FREQ "$_f $*"; else fs_set BACKUP_FREQ off; fi
+			_src=$(fs_get BACKUP_SRC); _src=${_src:-/etc/libtv}
+			_dst=$(fs_get BACKUP_DST); _dst=${_dst:-/夸克网盘/备份}
+			cron_apply fshare-backup "/usr/sbin/bk-quark.sh $_src $_dst" "$_f" "$@" || exit 1 ;;
+		croninfo)
+			_s=$(fs_get BACKUP_SRC); _s=${_s:-/etc/libtv}
+			_d=$(fs_get BACKUP_DST); _d=${_d:-/夸克网盘/备份}
+			printf '%s|%s|%s
+' "$(fs_get BACKUP_FREQ)" "$_s" "$_d" ;;
+		*) echo "err 用法: backup run [src] [dst]|status|log|src <dir>|dst <dir>|cron <daily|weekly|monthly|off> [DOW|DAY] HH:MM|croninfo" ;;
+	esac
+}
+
+do_month() {
+	case "$1" in
+		run) shift
+			if [ "$1" = "--with-pkgs" ]; then
+				/usr/sbin/bk-monthly.sh --with-pkgs 2>&1 | tail -2
+			else
+				/usr/sbin/bk-monthly.sh 2>&1 | tail -2
+			fi ;;
+		status)
+			[ -f /tmp/fshare-monthly.json ] && cat /tmp/fshare-monthly.json || echo '{"ok":null,"msg":"还没跑过月度快照"}' ;;
+		log) tail -n 15 /tmp/fshare-monthly.log 2>/dev/null ;;
+		link) shift
+			ya_login || { echo "err 登录失败"; exit 1; }
+			curl -s -X POST -H "Authorization: $T" -H 'Content-Type: application/json' \
+				-d "{\"path\":\"$1\"}" "$BASE/api/fs/get" \
+				| grep -o '"raw_url":"[^"]*"' | cut -d'"' -f4 ;;
+		cron) shift
+			_f="$1"; shift
+			if [ "$_f" != "off" ]; then fs_set MONTH_FREQ "$_f $*"; else fs_set MONTH_FREQ off; fi
+			cron_apply fshare-monthly "/usr/sbin/bk-monthly.sh" "$_f" "$@" || exit 1 ;;
+		croninfo) fs_get MONTH_FREQ ;;
+		pkgs) shift
+			fs_set MONTH_PKGS "$1"; echo "ok 含安装包=$1" ;;
+		*) echo "err 用法: month run [--with-pkgs]|status|log|link <path>|cron <daily|weekly|monthly|off> [DOW|DAY] HH:MM|croninfo|pkgs <0|1>" ;;
+	esac
+}
+
+do_dirs() {
+	ya_login || { echo "err 登录失败"; exit 1; }
+	for d in "路由器月度快照" "路由器配置" "Android" "Windows" "macOS" "Linux" "照片" "文档"; do
+		curl -s -X POST -H "Authorization: $T" -H 'Content-Type: application/json' \
+			-d "{\"path\":\"/夸克网盘/备份/$d\"}" "$BASE/api/fs/mkdir" >/dev/null
+	done
+	echo "ok 已建好分类目录：/夸克网盘/备份/{路由器月度快照,路由器配置,Android,Windows,macOS,Linux,照片,文档}"
+}
+
+case "$1" in
+	smb)
+		shift
+		case "$1" in
+			status) smb_status ;;
+			start) /etc/init.d/samba4 start >/dev/null 2>&1; sleep 2; echo ok ;;
+			stop) /etc/init.d/samba4 stop >/dev/null 2>&1; echo ok ;;
+			restart) /etc/init.d/samba4 restart >/dev/null 2>&1; sleep 5; echo ok ;;
+			boot) shift
+				if [ "$1" = "1" ]; then /etc/init.d/samba4 enable; else /etc/init.d/samba4 disable; fi
+				echo ok ;;
+			path) shift
+				[ -d "$1" ] || { echo "err 目录不存在"; exit 1; }
+				uci set samba4.media.path="$1"; uci commit samba4
+				/etc/init.d/samba4 restart >/dev/null 2>&1
+				echo "ok 共享目录已设为 $1" ;;
+			user) shift
+				_us="$1"; _pw="$2"
+				case "$_us" in
+					""|*[!A-Za-z0-9_.-]*) echo "err 用户名只能是字母数字和 _ . -"; exit 1 ;;
+				esac
+				[ ${#_us} -le 24 ] || { echo "err 用户名最多 24 位"; exit 1; }
+				[ ${#_pw} -ge 4 ] || { echo "err 密码至少 4 位"; exit 1; }
+				_old=$(uci get samba4.media.users 2>/dev/null); _old=${_old:-share}
+				grep -q "^$_us:" /etc/passwd || echo "$_us:x:1000:1000:share:/var:/bin/false" >> /etc/passwd
+				grep -q "^$_us:" /etc/shadow || echo "$_us:*:19000:0:99999:7:::" >> /etc/shadow
+				printf '%s\n%s\n' "$_pw" "$_pw" | smbpasswd -s -a "$_us" >/dev/null 2>&1 \
+					|| { echo "err 写入 SMB 密码失败"; exit 1; }
+				uci set samba4.media.users="$_us"; uci commit samba4
+				if [ -n "$_old" ] && [ "$_old" != "$_us" ]; then
+					smbpasswd -x "$_old" >/dev/null 2>&1
+					sed -i "/^$_old:/d" /etc/passwd /etc/shadow 2>/dev/null
+				fi
+				/etc/init.d/samba4 restart >/dev/null 2>&1
+				sleep 3
+				echo "ok 账号已改为 $_us（密码已更新，服务已重启）" ;;
+			*) echo "err 用法: smb status|start|stop|restart|path <dir>|user <用户名> <密码>|boot <0|1>" ;;
+		esac
+		;;
+	webdav)
+		_u=$(conf_get USER); _p=$(conf_get PASS)
+		if ya_login; then _st=1; else _st=0; fi
+		_https=0
+		[ -n "$(pidof stunnel 2>/dev/null)" ] && netstat -lnt 2>/dev/null | grep -q ':5255 ' && _https=1
+		printf 'WEBDAV|%s|%s|%s|%s|%s|%s\n' "$_st" "$BASE/dav/" "$_u" "$_p" "$_https" "5255"
+		;;
+	backup) shift; do_backup "$@" ;;
+	month) shift; do_month "$@" ;;
+	dirs) do_dirs ;;
+	*)
+		echo "err 用法: $0 smb|webdav|backup|month|dirs ..." ;;
+esac

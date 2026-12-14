@@ -1,0 +1,126 @@
+#!/bin/sh
+# 影视站 API 反向代理（uhttpd CGI）
+# 用法: /cgi-bin/tvproxy?u=<urlencoded-url>
+# 带 300 秒响应缓存（/tmp 内存盘），避免重复请求上游采集站
+CFG=/etc/libtv/config
+SECRET=/etc/libtv/secret
+CACHE=/tmp/tvpcache
+AUTH_ENABLED=1
+[ -f "$CFG" ] && . "$CFG"
+if [ "$AUTH_ENABLED" = "1" ]; then
+	v=$(printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^ *libtv=//p' | head -1)
+	cu=$(printf '%s' "$v" | cut -d. -f1)
+	ce=$(printf '%s' "$v" | cut -d. -f2)
+	cs=$(printf '%s' "$v" | cut -d. -f3)
+	cok=0
+	case "$ce" in
+		''|*[!0-9]*) cok=0 ;;
+		*)
+			if [ -n "$cu" ] && [ -n "$cs" ] && [ "$ce" -gt "$(date +%s)" ]; then
+				want=$(printf '%s' "$ce:$cu:$(cat "$SECRET" 2>/dev/null)" | sha256sum | cut -d' ' -f1)
+				[ "$want" = "$cs" ] && cok=1
+			fi
+			;;
+	esac
+	if [ "$cok" != "1" ]; then
+		printf 'Status: 401 Unauthorized\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+		printf '{"code":401,"msg":"login required"}\n'
+		exit 0
+	fi
+fi
+
+q="$QUERY_STRING"
+u="${q#*u=}"
+[ "$u" = "$q" ] && u="$q"
+u="${u%%&*}"
+
+dec="$(printf '%b' "$(printf '%s' "$u" | sed 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')")"
+
+case "$dec" in
+	http://*|https://*) ;;
+	*) printf 'Content-Type: text/plain\r\n\r\ninvalid url\n'; exit 0 ;;
+esac
+
+mkdir -p "$CACHE" 2>/dev/null
+key=$(printf '%s' "$dec" | sha256sum | cut -d' ' -f1)
+cf="$CACHE/$key"
+now=$(date +%s)
+
+hit=0
+if [ -s "$cf" ]; then
+	mt=$(date -r "$cf" +%s 2>/dev/null)
+	[ -z "$mt" ] && mt=0
+	[ $((now - mt)) -lt 300 ] && hit=1
+fi
+
+if [ "$hit" = "1" ]; then
+	printf 'Content-Type: application/json; charset=utf-8\r\n'
+	printf 'Access-Control-Allow-Origin: *\r\n'
+	printf 'Cache-Control: no-store\r\n'
+	printf 'X-Cache: HIT\r\n'
+	printf '\r\n'
+	cat "$cf"
+	exit 0
+fi
+
+tmp="$cf.$$"
+UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+
+# 协议自动回退：有些采集站 http 通、https 不通（或反之），按域名记住可用协议
+host=$(printf '%s' "$dec" | sed 's#^https\{0,1\}://##; s#/.*##')
+hkey=$(printf '%s' "$host" | sha256sum | cut -d' ' -f1)
+SCH=/tmp/tvscheme/$hkey
+mkdir -p /tmp/tvscheme 2>/dev/null
+if [ -s "$SCH" ]; then
+	case "$(cat "$SCH")" in
+		http) dec=$(printf '%s' "$dec" | sed 's#^https://#http://#') ;;
+		https) dec=$(printf '%s' "$dec" | sed 's#^http://#https://#') ;;
+	esac
+fi
+curl -sL --max-time 25 --connect-timeout 8 -A "$UA" "$dec" > "$tmp" 2>/dev/null
+needretry=0
+if [ ! -s "$tmp" ]; then
+	needretry=1
+elif [ "$(wc -c < "$tmp")" -lt 40 ]; then
+	needretry=1
+else
+	case "$dec" in
+		*ac=videolist*|*ac=detail*) grep -q '"vod_' "$tmp" || needretry=1 ;;
+	esac
+fi
+if [ "$needretry" = "1" ]; then
+	case "$dec" in
+		https://*) alt="http://${dec#https://}" ;;
+		http://*) alt="https://${dec#http://}" ;;
+		*) alt="" ;;
+	esac
+	if [ -n "$alt" ]; then
+		rm -f "$tmp"
+		curl -sL --max-time 25 --connect-timeout 8 -A "$UA" "$alt" > "$tmp" 2>/dev/null
+		if [ -s "$tmp" ] && [ "$(wc -c < "$tmp")" -gt 40 ]; then
+			case "$alt" in
+				https://*) echo https > "$SCH" ;;
+				*) echo http > "$SCH" ;;
+			esac
+		fi
+	fi
+fi
+
+if [ -s "$tmp" ]; then
+	mv "$tmp" "$cf" 2>/dev/null
+else
+	rm -f "$tmp" 2>/dev/null
+fi
+
+# 只保留最近 400 个缓存文件
+cnt=$(ls "$CACHE" 2>/dev/null | wc -l)
+if [ "$cnt" -gt 400 ]; then
+	ls -t "$CACHE" 2>/dev/null | sed -n '201,$p' | while read -r f; do rm -f "$CACHE/$f"; done
+fi
+
+printf 'Content-Type: application/json; charset=utf-8\r\n'
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf 'X-Cache: MISS\r\n'
+printf '\r\n'
+cat "$cf" 2>/dev/null

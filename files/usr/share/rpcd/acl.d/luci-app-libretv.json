@@ -1,0 +1,17 @@
+{
+	"luci-app-libretv": {
+		"description": "Grant access to LibreTV / 小雅网盘 / 网盘搜索 helper scripts",
+		"read": {
+			"file": {
+				"/usr/bin/libretvctl *": [ "exec" ],
+				"/usr/bin/panctl *": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/bin/libretvctl *": [ "exec" ],
+				"/usr/bin/panctl *": [ "exec" ]
+			}
+		}
+	}
+}

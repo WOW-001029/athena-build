@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# 每 20 秒检查一次 OpenClash 内核 DNS(7874) 是否在线，按需切换 AdGuard Home 上游。
+# 只有状态真变化时才改文件并重启 AGH；稳定状态下每次只读一次 /proc，开销可忽略。
+START=96
+USE_PROCD=1
+
+start_service() {
+	# 开机先立刻纠偏一次
+	/usr/sbin/aghdns-mode.sh >/dev/null 2>&1
+	procd_open_instance
+	procd_set_param command /bin/sh -c 'while true; do sleep 60; /usr/sbin/aghdns-mode.sh; done'
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}

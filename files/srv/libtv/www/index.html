@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LibreTV · 免费在线影视</title>
+    <link rel="icon" href="assets/logo.png">
+    <style>
+        :root { --bg:#0a0a0d; --card:#15151b; --line:#24242c; --txt:#e8e8ee; --dim:#8b8b96; }
+        * { box-sizing: border-box; }
+        body { background: var(--bg); color: var(--txt); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif; margin:0; }
+        a { color: inherit; text-decoration: none; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-thumb { background: #2b2b35; border-radius: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+
+        header.site { position: fixed; top:0; left:0; right:0; height:60px; z-index:60; display:flex; align-items:center; gap:22px;
+            padding: 0 28px; background: linear-gradient(180deg, rgba(10,10,13,.96), rgba(10,10,13,.72)); backdrop-filter: blur(14px);
+            border-bottom: 1px solid rgba(255,255,255,.05); }
+        .brand { display:flex; align-items:center; gap:8px; font-size:19px; font-weight:800; letter-spacing:.4px; }
+        .brand b { background: linear-gradient(90deg,#5eead4,#a78bfa 55%,#f472b6); -webkit-background-clip:text; background-clip:text; color:transparent; }
+        nav.tabs { display:flex; align-items:center; gap:2px; }
+        .nav-link { padding: 7px 13px; border-radius: 8px; font-size: 14px; color: #b9b9c4; cursor:pointer; white-space:nowrap; transition: all .15s; }
+        .nav-link:hover { color:#fff; background: rgba(255,255,255,.06); }
+        .nav-link.on { color:#fff; background: rgba(255,255,255,.10); font-weight:600; }
+        .searchbox { margin-left:auto; display:flex; align-items:center; gap:8px; background:#17171e; border:1px solid var(--line);
+            border-radius: 999px; padding: 7px 14px; width: 300px; transition: border-color .15s; }
+        .searchbox:focus-within { border-color:#4b4b5a; }
+        .searchbox input { background:transparent; border:0; outline:0; color:#fff; font-size:13.5px; width:100%; }
+        .searchbox input::placeholder { color:#6b6b78; }
+        .userchip { display:flex; align-items:center; gap:7px; padding: 5px 11px 5px 5px; border-radius: 999px; background:#17171e;
+            border:1px solid var(--line); font-size:13px; color:#cfcfd8; cursor:default; }
+        .userchip .av { width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font-size:11px; font-weight:700;
+            background: linear-gradient(135deg,#7c3aed,#ec4899); color:#fff; }
+        .iconbtn { width:32px; height:32px; display:grid; place-items:center; border-radius:50%; background:transparent; border:1px solid transparent;
+            color:#a9a9b6; cursor:pointer; transition: all .15s; }
+        .iconbtn:hover { background: rgba(255,255,255,.07); color:#fff; }
+
+        main { padding-top: 60px; }
+        .wrap { max-width: 1460px; margin: 0 auto; padding: 0 28px; }
+
+        /* Hero */
+        #hero { position:relative; height: 430px; overflow:hidden; margin-bottom: 6px; }
+        #heroBg { position:absolute; inset:0; background-size:cover; background-position: center 28%; transform: scale(1.04); filter: saturate(1.05); }
+        #hero .fade { position:absolute; inset:0; background:
+            linear-gradient(90deg, rgba(10,10,13,.96) 0%, rgba(10,10,13,.72) 38%, rgba(10,10,13,.12) 68%, rgba(10,10,13,.3) 100%),
+            linear-gradient(0deg, var(--bg) 2%, rgba(10,10,13,0) 46%); }
+        #heroMeta { position:absolute; left:max(28px, calc((100vw - 1460px)/2 + 28px)); bottom: 74px; max-width: 620px; z-index:2; }
+        .badge-live { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:700; letter-spacing:.5px;
+            background:#e11d48; color:#fff; padding:3px 8px; border-radius:5px; }
+        #heroTitle { font-size: 40px; line-height:1.15; font-weight: 800; margin: 12px 0 10px; letter-spacing:-.5px; }
+        #heroDesc { font-size: 13.5px; line-height: 1.7; color:#a9a9b6; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+        .btn { display:inline-flex; align-items:center; gap:7px; border-radius: 8px; font-size: 14px; font-weight: 600; padding: 10px 22px;
+            border:0; cursor:pointer; transition: all .15s; }
+        .btn-white { background:#fff; color:#111; } .btn-white:hover { background:#e6e6ea; }
+        .btn-ghost { background: rgba(255,255,255,.13); color:#fff; } .btn-ghost:hover { background: rgba(255,255,255,.22); }
+        .btn-primary { background: linear-gradient(90deg,#7c5cff,#c04bff); color:#fff; } .btn-primary:hover { filter:brightness(1.1); }
+        .btn-primary[disabled], .btn[disabled] { opacity:.55; cursor:default; }
+
+        /* Rows */
+        section.row { margin: 30px 0; }
+        .rowhead { display:flex; align-items:baseline; justify-content:space-between; margin-bottom: 14px; }
+        .rowhead h2 { font-size: 20px; font-weight: 750; margin:0; letter-spacing:-.2px; }
+        .rowhead .sub { font-size: 12.5px; color:#6f6f7c; margin-left: 10px; font-weight: 400; }
+        .rowhead .more { font-size: 12.5px; color:#8b8b96; cursor:pointer; }
+        .rowhead .more:hover { color:#fff; }
+        .scroller { display:flex; gap: 14px; overflow-x:auto; scroll-behavior:smooth; padding-bottom: 6px; }
+        .scroller::-webkit-scrollbar { height: 0; }
+        .row-wrap { position:relative; }
+        .row-wrap .rowbtn { position:absolute; top:38%; width:34px; height:56px; border-radius:10px; border:0; cursor:pointer;
+            background:rgba(16,16,20,.72); color:#e6e6ee; display:flex; align-items:center; justify-content:center;
+            opacity:.55; transition:opacity .18s; z-index:5; backdrop-filter:blur(6px); }
+        .row-wrap:hover .rowbtn { opacity:1; }
+        .row-wrap .rowbtn:hover { opacity:1; }
+        .row-wrap .rowbtn.l { left:-6px; }
+        .row-wrap .rowbtn.r { right:-6px; }
+        .row-wrap .rowbtn:hover { background:rgba(147,51,234,.85); }
+        @media (max-width:860px) { .row-wrap .rowbtn { display:none; } }
+        .scroller.dragging { cursor:grabbing; scroll-behavior:auto; }
+        .scroller { cursor:grab; }
+
+        .wcard { width: 148px; flex: 0 0 148px; cursor:pointer; }
+        .wcard .thumb { position:relative; width:100%; aspect-ratio: 2/3; border-radius: 10px; overflow:hidden; background:#1b1b22; }
+        .wcard .thumb img { width:100%; height:100%; object-fit:cover; display:block; transition: transform .3s; }
+        .wcard:hover .thumb img { transform: scale(1.05); }
+        .wcard .thumb.nopic { aspect-ratio: 16/10; }
+        .wcard .ph { position:absolute; inset:0; display:grid; place-items:center; font-size:26px; color:#3a3a46; }
+        .wcard .grad { position:absolute; inset:auto 0 0 0; height: 62%; background: linear-gradient(0deg, rgba(0,0,0,.92), transparent); }
+        .wcard .name { position:absolute; left:9px; right:9px; bottom:7px; font-size:12.5px; font-weight:600; line-height:1.3;
+            display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+        .wcard .tag { position:absolute; top:7px; left:7px; font-size:10.5px; padding:2px 6px; border-radius:4px;
+            background: rgba(0,0,0,.62); color:#e6e6ee; backdrop-filter: blur(4px); }
+        .wcard .prog { position:absolute; left:0; right:0; bottom:0; height:3px; background: rgba(255,255,255,.16); }
+        .wcard .prog i { display:block; height:100%; background:#f43f5e; }
+        .wcard .cap { margin-top:7px; font-size:12.5px; color:#c9c9d3; line-height:1.35;
+            display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical; overflow:hidden; }
+        .wcard .cap2 { font-size:11.5px; color:#6f6f7c; margin-top:2px; }
+
+        /* 分类海报墙 */
+        .pan-item { display:flex; align-items:center; gap:12px; padding:11px 14px; border-bottom:1px solid #1c1c23; }
+        .pan-item:last-child { border-bottom:none; }
+        .pan-note { flex:1; min-width:0; font-size:13.5px; color:#e5e5ea; line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .pan-meta { font-size:11.5px; color:#6f6f7c; margin-top:3px; }
+        .pan-badge { font-size:11px; padding:2px 8px; border-radius:20px; background:#1e1b2e; color:#a78bfa; flex:0 0 auto; }
+        .pan-badge.quark { background:#10202e; color:#4b9fd5; }
+        .pan-badge.aliyun { background:#1a1030; color:#a78bfa; }
+        .pan-badge.baidu { background:#101f2a; color:#5aa9d6; }
+        .pan-badge.other { background:#1c1c22; color:#8b8b98; }
+        .pan-act { flex:0 0 auto; }
+        .pan-act .btn { padding:6px 14px; font-size:12.5px; }
+        .chip-pan { background:#141a2b !important; border:1px dashed #3b4a6b !important; color:#8fb4ff !important; }
+        .chip-pan:hover { background:#1b2540 !important; }
+        .pt { font-style:normal; padding:0 3px; border-radius:3px; font-weight:700; }
+        .pt.res4k { background:#3a2a10; color:#ffc453; }
+        .pt.res1080 { background:#12291d; color:#5ddc9a; }
+        .pt.res720 { background:#12212b; color:#5ab6dc; }
+        .pt.full { background:#2a1a33; color:#d08bff; }
+        .pt.lang { background:#1b1b22; color:#9aa0aa; }
+        .pt.hq { background:#2d1a1a; color:#ff8f8f; }
+        #panResults { background:#0f0f13; border:1px solid #1c1c23; border-radius:10px; overflow:hidden; }
+        #yaGrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); gap: 16px 14px; }
+        .yacard { cursor:pointer }
+        .yacard .ico { aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;background:#15151b;border-radius:10px;font-size:26px;color:#5b5b68;border:1px solid #22222a }
+        .yacard:hover .ico { border-color:#7c3aed }
+        #catGrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 20px 14px; }
+        #catGrid .wcard { width:auto; flex:none; }
+
+        /* 观看记录 */
+        .hist-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin:28px 0 20px; }
+        .hist-head > div { min-width:0; }
+        .hitem { display:flex; gap:14px; padding:12px; border-radius:12px; background:var(--card); border:1px solid var(--line); cursor:pointer; transition: border-color .15s; }
+        .hitem:hover { border-color:#3a3a48; }
+        .hitem .thumb { width: 104px; flex:0 0 104px; aspect-ratio:16/10; border-radius:8px; overflow:hidden; background:#1b1b22; position:relative; }
+        .hitem .thumb img { width:100%; height:100%; object-fit:cover; }
+        .hitem .prog { position:absolute; left:0; right:0; bottom:0; height:3px; background:rgba(255,255,255,.2); }
+        .hitem .prog i { display:block; height:100%; background:#f43f5e; }
+        .hitem .hact { margin-left:auto; display:flex; align-items:center; gap:12px; align-self:center; }
+        .hitem .hdel { background:none; border:0; color:#6b6b78; cursor:pointer; padding:6px; border-radius:8px; line-height:0; }
+        .hitem .hdel:hover { color:#f87171; background:#1f1f29; }
+
+        /* Modal */
+        #modal { position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; padding: 24px;
+            background: rgba(0,0,0,.72); backdrop-filter: blur(3px); }
+        #modal.hidden { display:none !important; }
+        .modal-card { width: min(960px, 100%); max-height: 88vh; overflow:auto; background:#13131a; border:1px solid #2a2a34;
+            border-radius: 16px; padding: 26px; position: relative; }
+        .modal-x { position:absolute; right:14px; top:14px; }
+        .m-head { display:grid; grid-template-columns: 196px 1fr; gap: 22px; }
+        .m-poster img { width:196px; aspect-ratio:2/3; object-fit:cover; border-radius:12px; background:#1b1b23; display:block; }
+        .m-info h3 { font-size:22px; font-weight:750; margin:0 0 8px; padding-right:28px; }
+        .m-meta { font-size:12.5px; color:#8d8d9c; }
+        .m-tags { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0 0; }
+        .m-tag { font-size:11.5px; padding:3px 9px; border-radius:6px; background:#1f1f29; color:#a9a9bb; border:1px solid #2b2b37; }
+        .m-desc { font-size:13px; line-height:1.78; color:#b8b8c6; margin:12px 0 0; max-height:5.4em; overflow:hidden; }
+        .m-desc.open { max-height:none; }
+        .m-more { font-size:12px; color:#a78bfa; cursor:pointer; display:inline-block; margin-top:4px; }
+        .m-cast { font-size:12.5px; color:#9a9aab; line-height:1.95; margin-top:10px; }
+        .m-cast b { color:#d5d5e0; font-weight:600; margin-right:6px; }
+        .m-actions { display:flex; align-items:center; gap:14px; margin:16px 0 0; flex-wrap:wrap; }
+        .m-play { background:linear-gradient(135deg,#7c3aed,#db2777); color:#fff; border:0; border-radius:9px;
+            padding:9px 22px; font-size:13.5px; font-weight:600; cursor:pointer; }
+        .m-play:hover { filter:brightness(1.08); }
+        .m-src { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:16px; }
+        .m-label { font-size:12.5px; color:#6f6f7c; }
+        #srcChips { display:flex; gap:8px; flex-wrap:wrap; }
+        #yaChips { display:none; gap:8px; flex-wrap:wrap; align-items:center; width:100%; margin-top:8px; }
+        .m-eps { margin-top:18px; border-top:1px solid #23232c; padding-top:14px; }
+        .m-eps-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+        #episodesGrid { display:flex; flex-wrap:wrap; gap:8px; max-height:38vh; overflow:auto; }
+        @media (max-width: 720px) {
+            .m-head { grid-template-columns: 1fr; }
+            .m-poster img { width: 132px; }
+            #episodesGrid { max-height: 30vh; }
+        }
+        .chip { font-size: 12.5px; padding: 7px 13px; border-radius: 8px; border:1px solid #2f2f3b; background:#1b1b23; color:#c3c3cf; cursor:pointer; transition: all .15s; }
+        .chip:hover { border-color:#4b4b5c; color:#fff; }
+        .chip.on { background: linear-gradient(135deg,#7c3aed,#db2777); border-color:transparent; color:#fff; font-weight:600; }
+        .chip small { opacity:.72; margin-left:6px; font-size:11px; }
+        .epbtn { font-size:12.5px; padding: 8px 12px; border-radius:7px; background:#1c1c25; border:1px solid #2c2c38; color:#cfcfda; cursor:pointer; }
+        .epbtn:hover { background:#26262f; color:#fff; }
+        .epbtn.on { background: linear-gradient(135deg,#7c3aed,#db2777); border-color:transparent; color:#fff; font-weight:600; }
+
+        /* ===== 详情页（飞牛影视风格） ===== */
+        #detailPage { position: relative; min-height: 100vh; background:#0b0b0f; overflow-x:hidden; }
+        #detailPage.hidden { display:none; }
+        .dp-hero { position: relative; height: 46vh; min-height: 320px; overflow: hidden; }
+        .dp-bg { position:absolute; inset:0; background-size:cover; background-position:center 22%; filter: blur(2px) brightness(.55); transform: scale(1.06); }
+        .dp-fade { position:absolute; inset:0; background: linear-gradient(180deg, rgba(11,11,15,.25) 0%, rgba(11,11,15,.55) 55%, #0b0b0f 100%); }
+        .dp-hero-inner { position:relative; z-index:2; display:flex; align-items:center; gap:12px; padding: 18px 32px; }
+        .dp-back { width:38px;height:38px;border-radius:50%;border:1px solid #33333f;background:rgba(20,20,26,.72);color:#d8d8e4;
+            cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center; }
+        .dp-back:hover { background:#22222c;color:#fff; }
+        .dp-body { position:relative; z-index:2; margin: -170px auto 0; max-width: 1180px; padding: 0 32px 60px; }
+        .dp-head { display:grid; grid-template-columns: 176px 1fr; gap: 24px; align-items:end; }
+        .dp-poster { width:176px; aspect-ratio:2/3; object-fit:cover; border-radius:12px; box-shadow: 0 12px 36px rgba(0,0,0,.6); background:#1b1b23; }
+        .dp-head-info h1 { font-size: 30px; font-weight: 800; margin:0 0 10px; letter-spacing:.3px; }
+        .dp-facts { display:flex; gap:16px; flex-wrap:wrap; font-size:13px; color:#9d9dae; margin-bottom:10px; }
+        .dp-facts b { color:#f0c419; font-weight:700; }
+        .dp-tags { display:flex; gap:8px; flex-wrap:wrap; }
+        .dp-h { font-size:15px; font-weight:700; margin: 26px 0 12px; color:#e6e6ef; }
+        .dp-desc { font-size:13.5px; line-height: 2; color:#b9b9c7; margin: 18px 0 0;
+            display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+        .dp-desc.open { display:block; -webkit-line-clamp:unset; }
+        .dp-cast { display:flex; gap:22px; overflow-x:auto; padding-bottom:6px; }
+        .dp-cast-item { width:86px; flex:0 0 auto; text-align:center; }
+        .dp-ava { position:relative; overflow:hidden; width:72px;height:72px;border-radius:50%;margin:0 auto 8px; display:flex;align-items:center;justify-content:center;
+            font-size:24px;font-weight:700;color:#e9e9f2; background:linear-gradient(135deg,#3a2b6b,#5b2a55); border:1px solid #3a3a48; }
+        .dp-ava img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:50%; }
+        .dp-ava span { position:relative; z-index:1; }
+        .dp-ava.has span { visibility:hidden; }
+        .dp-cast-name { font-size:12.5px; color:#d7d7e3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .dp-cast-role { font-size:11.5px; color:#7d7d8e; margin-top:2px; }
+        .dp-panel { background:#14141b; border:1px solid #26262f; border-radius:14px; padding:18px 20px; }
+        .dp-row { display:flex; gap:10px; font-size:12.5px; color:#a9a9ba; line-height:2.1; }
+        .dp-row b { color:#7d7d90; font-weight:500; min-width:76px; }
+        .dp-cols { display:grid; grid-template-columns: repeat(3, 1fr); gap:16px; }
+        .dp-col-title { font-size:12.5px; color:#8f8fa2; margin-bottom:6px; }
+        .dp-col-val { font-size:13px; color:#dcdce7; }
+        .dp-links { display:flex; gap:14px; font-size:12.5px; margin-top:18px; }
+        .dp-links a { color:#a78bfa; text-decoration:none; }
+        .dp-links a:hover { text-decoration:underline; }
+        @media (max-width: 780px) {
+            .dp-body { margin-top:-120px; padding:0 16px 40px; }
+            .dp-head { grid-template-columns: 110px 1fr; gap:14px; }
+            .dp-poster { width:110px; }
+            .dp-head-info h1 { font-size:21px; }
+            .dp-cols { grid-template-columns: 1fr; }
+            .dp-hero { height: 34vh; }
+        }
+
+        /* 设置面板 */
+        .settings-panel { position:fixed; right:0; top:0; height:100%; width: 336px; background:#111117; border-left:1px solid #23232c;
+            padding: 22px; z-index:90; transform: translateX(100%); transition: transform .25s; overflow:auto; }
+        .settings-panel.show { transform: none; }
+        .inp { width:100%; background:#1b1b23; border:1px solid #2c2c37; color:#fff; padding:9px 12px; border-radius:8px; font-size:13px; outline:none; }
+        .inp:focus { border-color:#4b4b5a; }
+
+        /* 搜索页 */
+        #results .wcard { width:auto; flex:none; }
+        #results { display:grid; grid-template-columns: repeat(auto-fill, minmax(148px,1fr)); gap: 20px 14px; }
+
+        .foot { border-top:1px solid #1c1c24; margin-top: 46px; padding: 26px 0 40px; color:#63636f; font-size:12px; }
+        .search-tag { display:inline-block; margin:0 8px 8px 0; padding:6px 13px; border-radius:999px; background:#17171e;
+            border:1px solid #2a2a34; color:#c9c9d3; font-size:13px; cursor:pointer; }
+        .search-tag:hover { border-color:#4b4b5a; color:#fff; }
+        #recentSearches { display:flex; flex-wrap:wrap; align-items:center; gap:2px; }
+        .skeleton { background: linear-gradient(90deg,#15151b,#1d1d26,#15151b); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius:10px; }
+        @keyframes sk { 0%{background-position:200% 0} 100%{background-position:-200% 0} }
+        /* ===== 手机端适配 ===== */
+        @media (max-width: 860px) {
+            header.site { height:auto; min-height:56px; flex-wrap:wrap; align-items:center;
+                padding: 8px 12px; gap: 8px 10px; }
+            .brand { font-size:17px; order:1; }
+            .brand img { width:20px; height:20px; }
+            nav.tabs { order:2; width:100%; overflow-x:auto; gap:2px; padding:1px 0 2px;
+                scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+            nav.tabs::-webkit-scrollbar { display:none; }
+            .nav-link { padding:6px 11px; font-size:13px; }
+            .searchbox { order:3; margin-left:0; flex:1 1 120px; width:auto; min-width:0; padding:6px 12px; }
+            .searchbox input { font-size:13px; }
+            .userchip { order:4; padding:4px 9px 4px 4px; font-size:12.5px; }
+            .userchip span#navUser { max-width:64px; overflow:hidden; text-overflow:ellipsis; }
+            header.site > .iconbtn { order:5; width:30px; height:30px; }
+            main { padding-top: 106px; }
+            .wrap { padding: 0 14px; }
+
+            #hero { height: 300px; margin-bottom:0; }
+            #heroTitle { font-size: 25px; }
+            #heroDesc { font-size: 12.5px; max-height: 3.6em; overflow:hidden; }
+            #heroMeta { padding: 0 16px 18px; }
+            .row-title h2 { font-size: 17px; }
+            .pcard { width: 106px; }
+            #results { grid-template-columns: repeat(auto-fill, minmax(104px,1fr)); gap: 16px 10px; }
+            .settings-panel { width: 100%; }
+            .foot { margin-top: 26px; padding: 18px 0 28px; font-size:11.5px; }
+            .foot span#footLinks { float:none; display:block; margin-top:6px; }
+
+            .hist-head { flex-wrap:wrap; align-items:center; margin:20px 0 14px; }
+            .hist-head h1 { font-size:21px !important; }
+            .hist-head p { font-size:11.5px !important; }
+
+            /* 观看记录行 */
+            .hitem { gap:10px; padding:10px; }
+            .hitem .thumb { width: 76px; flex:0 0 76px; }
+            .hitem .hact { gap:6px; }
+            .hitem .hact .hgo { display:none; }
+            .hdesc { display:none !important; }
+            .hmeta { font-size: 12px !important; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+            /* 详情页 */
+            .dp-hero { height: 30vh; min-height: 220px; }
+            .dp-hero-inner { padding: 12px 14px; gap:8px; }
+            .dp-body { margin-top:-110px; padding:0 14px 40px; }
+            .dp-head { grid-template-columns: 96px 1fr; gap:12px; }
+            .dp-poster { width:96px; border-radius:10px; }
+            .dp-head-info h1 { font-size:19px; margin-bottom:6px; }
+            .dp-facts { gap:10px; font-size:12px; }
+            .dp-tag { font-size:11px; padding:2px 8px; }
+            .dp-desc { font-size:13px; line-height:1.85; margin-top:14px; }
+            .dp-h { font-size:14px; margin:20px 0 10px; }
+            .dp-ava { width:60px; height:60px; font-size:20px; }
+            .dp-cast { gap:16px; }
+            .dp-cast-item { width:70px; }
+            .dp-panel { padding:14px 14px; border-radius:12px; }
+            .dp-row b { min-width:62px; }
+            .dp-cols { grid-template-columns: 1fr; gap:10px; }
+            .epbtn { padding:7px 10px; font-size:12px; }
+        }
+        @media (max-width: 420px) {
+            .pcard { width: 96px; }
+            #results { grid-template-columns: repeat(2, 1fr); }
+            .dp-head { grid-template-columns: 84px 1fr; }
+            .dp-poster { width:84px; }
+            .dp-head-info h1 { font-size:17px; }
+            #heroTitle { font-size:21px; }
+        }
+    </style>
+</head>
+<body>
+<header class="site">
+    <div class="brand"><img src="assets/logo.png" alt="" style="width:22px;height:22px;object-fit:contain"><b>LibreTV</b></div>
+    <nav class="tabs" id="navTabs">
+        <span class="nav-link on" data-tab="home">推荐</span>
+        <span class="nav-link" data-tab="movie">电影</span>
+        <span class="nav-link" data-tab="tv">电视剧</span>
+        <span class="nav-link" data-tab="anime">动漫</span>
+        <span class="nav-link" data-tab="variety">综艺</span>
+        <span class="nav-link" data-tab="west">欧美</span>
+        <span class="nav-link" data-tab="pan">网盘搜索</span>
+        <span class="nav-link" data-tab="history">观看记录</span>
+    </nav>
+    <div class="searchbox">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6b6b78" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="searchInput" type="search" placeholder="搜索影片、演员、导演…" autocomplete="off">
+    </div>
+    <div class="userchip"><span class="av" id="userAvatar">?</span><span id="navUser">加载中</span></div>
+    <a class="iconbtn" href="logout" title="退出登录">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 17l5-5-5-5M20 12H9M12 19H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/></svg>
+    </a>
+    <button class="iconbtn" onclick="toggleSettings(event)" title="设置">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 5 8.9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+</header>
+
+<main>
+    <div id="homePage">
+        <!-- 焦点 -->
+        <div id="hero">
+            <div id="heroBg"></div>
+            <div class="fade"></div>
+            <div id="heroMeta">
+                <span class="badge-live" id="heroBadge">今日推荐</span>
+                <h1 id="heroTitle">加载中…</h1>
+                <p id="heroDesc"></p>
+                <div style="display:flex;gap:12px;margin-top:20px">
+                    <button class="btn btn-white" onclick="heroPlay()">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>立即播放
+                    </button>
+                    <button class="btn btn-ghost" onclick="heroDetail()">查看详情</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="wrap">
+            <section class="row" id="secContinue" style="display:none">
+                <div class="rowhead"><h2>继续观看<span class="sub">接着上次看到的地方</span></h2></div>
+                <div class="scroller" id="gridContinue"></div>
+            </section>
+
+            <section class="row" id="secDouban" style="display:none">
+                <div class="rowhead">
+                    <h2>豆瓣热门<span class="sub">口碑排行 · 点击即在片库中查找</span></h2>
+                </div>
+                <div class="scroller" id="gridDouban"></div>
+            </section>
+
+            <section class="row" id="secLatest">
+                <div class="rowhead">
+                    <h2>最近更新<span class="sub">最新上线，按更新时间排序</span></h2>
+                    <span class="more" onclick="moreLatest()">换一批 ›</span>
+                </div>
+                <div class="scroller" id="gridLatest"></div>
+            </section>
+
+            <section class="row" id="secMovie">
+                <div class="rowhead"><h2>电影<span class="sub">院线 · 网络电影</span></h2><span class="more" onclick="openCat('movie')">查看全部 ›</span></div>
+                <div class="scroller" id="gridMovie"></div>
+            </section>
+
+            <section class="row" id="secTv">
+                <div class="rowhead"><h2>电视剧<span class="sub">国产剧 · 港台 · 日韩</span></h2><span class="more" onclick="openCat('tv')">查看全部 ›</span></div>
+                <div class="scroller" id="gridTv"></div>
+            </section>
+
+            <section class="row" id="secAnime">
+                <div class="rowhead"><h2>动漫<span class="sub">国漫 · 日漫</span></h2><span class="more" onclick="openCat('anime')">查看全部 ›</span></div>
+                <div class="scroller" id="gridAnime"></div>
+            </section>
+
+            <section class="row" id="secVariety">
+                <div class="rowhead"><h2>综艺<span class="sub">综艺 · 真人秀</span></h2><span class="more" onclick="openCat('variety')">查看全部 ›</span></div>
+                <div class="scroller" id="gridVariety"></div>
+            </section>
+
+            <section class="row" id="secWest">
+                <div class="rowhead"><h2>欧美<span class="sub">美剧 · 英剧 · 欧美电影</span></h2><span class="more" onclick="openCat('west')">查看全部 ›</span></div>
+                <div class="scroller" id="gridWest"></div>
+            </section>
+        </div>
+    </div>
+
+    <!-- 分类海报墙 -->
+    <div class="wrap" id="catArea" style="display:none">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;margin:28px 0 20px">
+            <div>
+                <h1 id="catTitle" style="font-size:26px;font-weight:800;margin:0"></h1>
+                <p id="catSub" style="font-size:12.5px;color:#6f6f7c;margin:6px 0 0"></p>
+            </div>
+            <span class="nav-link" onclick="switchTab('home')">‹ 返回推荐</span>
+        </div>
+        <div id="catGrid"></div>
+        <div style="text-align:center;margin:34px 0 10px">
+            <button class="btn btn-ghost" id="catMoreBtn" onclick="loadMoreCat()">加载更多</button>
+        </div>
+    </div>
+
+    <!-- 观看记录 -->
+    <div class="wrap" id="yaArea" style="display:none">
+        <div style="display:flex;align-items:center;gap:12px;margin:26px 0 16px;flex-wrap:wrap">
+            <h1 style="font-size:24px;font-weight:800;margin:0">网盘</h1>
+            <span id="yaPath" style="font-size:12.5px;color:#8b8b98;flex:1;word-break:break-all;min-width:200px">/</span>
+            <input id="yaSearchInput" type="search" placeholder="在网盘里搜索…" autocomplete="off"
+                   style="background:#141418;border:1px solid #26262e;color:#e5e5ea;border-radius:8px;padding:7px 11px;font-size:13px;width:200px;outline:none">
+            <button class="btn btn-ghost" onclick="yaDoSearch()">搜索</button>
+            <button class="btn btn-ghost" onclick="yaUp()">上一级</button>
+            <button class="btn btn-ghost" onclick="loadYa('/')">根目录</button>
+            <button class="btn btn-ghost" id="yaShareBtn" title="添加网盘分享链接">+ 分享</button>
+        </div>
+        <div style="margin:0 0 14px">
+            <span class="nav-link" onclick="switchTab('pan')" style="background:#1e1b2e;color:#a78bfa">🔍 去「网盘搜索」找片子 →</span>
+        </div>
+        <div id="yaGrid" class="wgrid"></div>
+        <div id="yaEmpty" style="display:none;padding:40px 0;text-align:center;color:#6f6f7c;font-size:13px"></div>
+    </div>
+
+    <div class="wrap" id="panArea" style="display:none">
+        <div style="display:flex;align-items:center;gap:12px;margin:26px 0 14px;flex-wrap:wrap">
+            <h1 style="font-size:24px;font-weight:800;margin:0">网盘搜索</h1>
+            <span style="font-size:12.5px;color:#8b8b98;flex:1;min-width:180px">全网网盘分享，夸克可一键转存后直接播放</span>
+        </div>
+        <div id="panBar" style="display:flex;align-items:center;gap:10px;margin:6px 0 16px;flex-wrap:wrap;padding:12px 14px;background:#121216;border:1px solid #1f1f27;border-radius:10px">
+            <input id="panKw" type="search" placeholder="片名，例如：庆余年、繁花、狂飙" autocomplete="off"
+                   style="background:#0d0d11;border:1px solid #26262e;color:#e5e5ea;border-radius:8px;padding:8px 12px;font-size:13px;flex:1;min-width:180px;outline:none">
+            <button class="btn btn-primary" onclick="panSearch()">搜索全网</button>
+            <span id="panMsg" style="font-size:12.5px;color:#8b8b98"></span>
+        </div>
+        <div id="panResults" style="display:none;margin-bottom:22px"></div>
+    </div>
+
+    <div class="wrap" id="historyArea" style="display:none">
+        <div class="hist-head">
+            <div>
+                <h1 style="font-size:26px;font-weight:800;margin:0">观看记录</h1>
+                <p style="font-size:12.5px;color:#6f6f7c;margin:6px 0 0">记录与进度只属于当前账号 <b id="histUser" style="color:#a78bfa">-</b>，换账号互不影响</p>
+            </div>
+            <span class="nav-link" onclick="clearHistory()" style="color:#f87171;flex:0 0 auto">清空记录</span>
+        </div>
+        <div id="historyList" style="display:flex;flex-direction:column;gap:10px"></div>
+        <div id="historyEmpty" style="display:none;text-align:center;color:#63636f;padding:70px 0">还没有观看记录，去首页找点片子吧</div>
+    </div>
+
+    <!-- 搜索结果 -->
+    <div class="wrap" id="resultsArea" style="display:none">
+        <div style="margin:28px 0 18px">
+            <h1 style="font-size:26px;font-weight:800;margin:0">搜索结果</h1>
+            <p id="resultSummary" style="font-size:12.5px;color:#6f6f7c;margin:6px 0 0"></p>
+        </div>
+        <div id="results"></div>
+        <div id="recentSearches" style="margin:26px 0"></div>
+    </div>
+
+<!-- 详情弹窗 -->
+<div id="detailPage" class="hidden">
+    <div class="dp-hero">
+        <div class="dp-bg" id="dpBg"></div>
+        <div class="dp-fade"></div>
+        <div class="dp-hero-inner">
+            <button class="dp-back" onclick="backFromDetail()" title="返回">←</button>
+            <button class="m-play" onclick="playCurrent()">▶ 继续播放</button>
+            <button class="chip" id="dpFavBtn" onclick="toggleFav()">♡ 收藏</button>
+        </div>
+    </div>
+
+    <div class="dp-body">
+        <div class="dp-head">
+            <img class="dp-poster" id="modalPoster" alt="" onerror="this.style.visibility='hidden'">
+            <div class="dp-head-info">
+                <h1 id="modalTitle">加载中…</h1>
+                <div class="dp-facts" id="dpFacts"></div>
+                <div class="dp-tags" id="modalTags"></div>
+            </div>
+        </div>
+
+        <p class="dp-desc" id="modalDesc"></p>
+        <span class="m-more" id="descMore" style="display:none" onclick="toggleDesc()">展开简介 ▾</span>
+
+        <h3 class="dp-h">演职人员</h3>
+        <div class="dp-cast" id="modalCast"></div>
+
+        <h3 class="dp-h">文件信息</h3>
+        <div class="dp-panel" id="dpFile"></div>
+
+        <h3 class="dp-h">视频信息</h3>
+        <div class="dp-panel">
+            <div class="dp-cols">
+                <div><div class="dp-col-title">视频</div><div class="dp-col-val" id="dpVidVideo">—</div></div>
+                <div><div class="dp-col-title">音频</div><div class="dp-col-val" id="dpVidAudio">源未提供</div></div>
+                <div><div class="dp-col-title">字幕</div><div class="dp-col-val" id="dpVidSub">源未提供</div></div>
+            </div>
+        </div>
+
+        <h3 class="dp-h">播放源</h3>
+        <div id="srcRow" class="m-src" style="margin-top:0">
+            <div id="srcChips"></div>
+            <div id="yaChips"></div>
+        </div>
+        <p id="lastWatched" style="display:none;font-size:12.5px;color:#a78bfa;margin:12px 0 0"></p>
+
+        <h3 class="dp-h" style="display:flex;justify-content:space-between;align-items:center">
+            <span id="epCount">剧集</span>
+            <span class="chip" onclick="toggleEpisodeOrder()" id="orderBtn">倒序排列</span>
+        </h3>
+        <div id="episodesGrid"></div>
+        <div id="modalContent" style="display:none"></div>
+
+        <div class="dp-links" id="dpLinks"></div>
+    </div>
+</div>
+
+    <div class="wrap" id="siteFoot"><div class="foot">
+        © 2025 LibreTV · 仅聚合第三方接口，不存储任何视频内容
+        <span style="float:right" id="footLinks">关于我们 · 隐私政策</span>
+    </div></div>
+</main>
+
+<!-- 设置面板 -->
+<div id="settingsPanel" class="settings-panel" aria-label="设置面板" aria-hidden="true">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
+        <h3 style="margin:0;font-size:16px;font-weight:700">设置</h3>
+        <button class="iconbtn" onclick="toggleSettings(event)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+    </div>
+    <p style="font-size:12.5px;color:#6f6f7c;margin:0 0 8px">首选采集站点（进入站点的默认源）</p>
+    <select id="apiSource" class="inp" style="margin-bottom:10px"></select>
+    <div id="customApiInput" class="hidden" style="margin-bottom:10px">
+        <input id="customApiUrl" class="inp" placeholder="https://example.com" autocomplete="off">
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:#8b8b96;margin:14px 0 6px">
+        <span>当前站点代码：<b id="currentCode" style="color:#e8e8ee">-</b></span>
+        <span id="siteStatus">● 待测试</span>
+    </div>
+    <p style="font-size:12px;color:#5f5f6b;line-height:1.7;margin-top:18px;border-top:1px solid #22222b;padding-top:14px">
+        播放时站点会自动聚合多个采集源、检测清晰度与响应速度，挑选最清晰最流畅的线路；也可以在播放器里手动换源。<br><br>
+        若发现某部片某条线路卡顿，换一个源即可。
+    </p>
+</div>
+
+<div id="toast" role="status" aria-live="polite"><span id="toastMessage"></span></div>
+<style>
+#toast{position:fixed;left:50%;top:16px;transform:translateX(-50%) translateY(-14px);z-index:9999;
+  max-width:min(640px,92vw);width:max-content;padding:12px 18px;border-radius:12px;
+  background:#18181f;border:1px solid #33333d;box-shadow:0 12px 40px rgba(0,0,0,.55);
+  color:#f4f4f5;font-size:14px;line-height:1.55;text-align:left;white-space:normal;word-break:break-word;
+  opacity:0;pointer-events:none;transition:opacity .2s ease,transform .2s ease}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+#toast[data-type="error"]{border-color:#7f1d1d;box-shadow:0 12px 40px rgba(127,29,29,.45)}
+#toast[data-type="error"] #toastMessage::before{content:"⚠ ";color:#f87171}
+#toast[data-type="success"]{border-color:#14532d}
+#toast[data-type="success"] #toastMessage::before{content:"✓ ";color:#4ade80}
+#toast[data-type="warning"]{border-color:#78350f}
+#toast[data-type="warning"] #toastMessage::before{content:"! ";color:#fbbf24}
+#toast[data-type="info"] #toastMessage::before{content:"i ";color:#60a5fa}
+@media (max-width:860px){#toast{top:10px;font-size:13px;padding:10px 14px}}
+</style>
+<div id="loading" class="hidden" style="position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62)">
+    <div style="background:#16161d;border:1px solid #2a2a34;border-radius:14px;padding:22px 30px;display:flex;align-items:center;gap:12px">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2.5" style="animation:spin 1s linear infinite"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>
+        <p id="loadingText" style="font-size:13.5px;color:#d4d4dd;margin:0">加载中…</p>
+    </div>
+</div>
+<style>@keyframes spin{to{transform:rotate(360deg)}}</style>
+
+<script src="assets/tailwind.js"></script>
+<script src="js/config.js?v=202611022320"></script>
+<script src="js/api.js?v=202611022320"></script>
+<script src="js/ui.js"></script>
+<script src="js/app.js?v=202611022327"></script>
+</body>
+</html>

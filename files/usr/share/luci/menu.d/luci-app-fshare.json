@@ -1,0 +1,13 @@
+{
+	"admin/services/fshare": {
+		"title": "文件服务",
+		"order": 66,
+		"action": {
+			"type": "view",
+			"path": "fshare/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-fshare" ]
+		}
+	}
+}

@@ -1,0 +1,58 @@
+#!/bin/sh
+# 自建服务首启初始化（WiFi/LAN/WAN 在 99-athena-defaults 里做）
+mkdir -p /etc/libtv/data /srv/emmc/alist
+
+# 1) 解压内置程序（镜像里存 .gz 以减小体积；alist 分卷 .001/.002/.003）
+for g in /usr/bin/AdGuardHome /usr/bin/cloudflared /usr/bin/pansou /usr/bin/aria2c /usr/bin/curlci/curl-impersonate; do
+	[ -x "$g" ] || { [ -f "$g.gz" ] && gunzip -c "$g.gz" > "$g" && chmod +x "$g"; }
+done
+if [ ! -x /usr/bin/alist ] && [ -f /usr/bin/alist.gz.001 ]; then
+	cat /usr/bin/alist.gz.001 /usr/bin/alist.gz.002 /usr/bin/alist.gz.003 | gunzip -c > /usr/bin/alist && chmod +x /usr/bin/alist
+fi
+
+# 2) 若 U 盘有上一版 overlay 备份，恢复私有配置（登录账号/密钥/Cookie/服务配置）
+B=/srv/media/nss7/overlay-pre-nss7.tgz
+if [ -f "$B" ] && [ ! -f /etc/libtv/.restored ]; then
+	mkdir -p /tmp/ovr && tar xzf "$B" -C /tmp/ovr 2>/dev/null
+	for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
+		etc/AdGuardHome.yaml etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
+		etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
+		etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
+		src="/tmp/ovr/upper/$p"; [ -e "$src" ] || continue
+		if [ -d "$src" ]; then
+			mkdir -p "/$p" && cp -a "$src/." "/$p/" 2>/dev/null
+		else
+			mkdir -p "/$(dirname "$p")" && cp -a "$src" "/$p" 2>/dev/null
+		fi
+	done
+	touch /etc/libtv/.restored
+fi
+
+# 3) 站点登录保护：默认 admin / PassWord（可在影视站后台修改）
+if [ ! -s /etc/libtv/secret ]; then
+	head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1 > /etc/libtv/secret
+	chmod 600 /etc/libtv/secret
+fi
+if [ ! -s /etc/libtv/users ]; then
+	/usr/bin/libretvctl add admin PassWord >/dev/null 2>&1
+fi
+[ -f /etc/libtv/config ] || printf 'AUTH_ENABLED=1\nREGISTER_ENABLED=1\n' > /etc/libtv/config
+[ -f /etc/libtv/ya.conf ] || printf 'BASE=http://127.0.0.1:5244\nUSER=root\nPASS=PassWord\n' > /etc/libtv/ya.conf
+
+# 4) Alist 首次运行：设管理员密码 PassWord
+if [ ! -f /srv/emmc/alist/data.db ] && [ -x /usr/bin/alist ]; then
+	/usr/bin/alist admin set PassWord --data /srv/emmc/alist >/dev/null 2>&1
+fi
+
+# 5) nginx 自签证书（/etc/nginx/uci.conf 引用 conf.d/_lan.crt）
+if [ ! -f /etc/nginx/conf.d/_lan.crt ] && command -v openssl >/dev/null 2>&1; then
+	openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj "/CN=192.168.100.1" \
+		-keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt >/dev/null 2>&1
+fi
+
+# 6) 启用自建服务开机启动
+for s in nginx-fanchm alist pansou cloudflared AdGuardHome aghdns aria2 stunnel-alist-dav; do
+	[ -x /etc/init.d/$s ] && /etc/init.d/$s enable >/dev/null 2>&1
+done
+
+exit 0

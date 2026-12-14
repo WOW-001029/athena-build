@@ -1,0 +1,6 @@
+#!/bin/sh
+# apk-cache-warm — 每周预热一次 apk 索引，避免首次装包等太久
+mkdir -p /srv/media/.cache/apk 2>/dev/null
+apk update >/tmp/apk-cache-warm.log 2>&1
+cp /lib/apk/db/installed /srv/media/.cache/apk/installed.bak 2>/dev/null
+echo "$(date '+%F %T') warm ok pkgs=$(apk info 2>/dev/null | wc -l)" >>/tmp/apk-cache-warm.log

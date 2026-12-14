@@ -1,0 +1,37 @@
+#!/bin/sh /etc/rc.common
+# pansou 网盘搜索 API（自建实例，仅监听本机 8888，由网关代理；防火墙已封 LAN 直连）
+START=97
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/pansou
+DATA=/srv/media/.pansou
+PCACHE=/tmp/pansou-cache
+PLUGF=/etc/libtv/pansou-plugins
+DEF_PLUGINS="tgsearchers7,quarksoo,panta,jikepan,pansearch,yunso,leso,hunhepan,gaoqing888,hdr4k,quark4k,xys,sousou"
+
+start_service() {
+	mkdir -p "$DATA/cache" "$PCACHE"
+	_plugins="$(cat "$PLUGF" 2>/dev/null)"
+	[ -z "$_plugins" ] && _plugins="$DEF_PLUGINS"
+	procd_open_instance
+	procd_set_param command "$PROG"
+	procd_set_param env \
+		PORT=8888 \
+		ENABLED_PLUGINS="$_plugins" \
+		CACHE_ENABLED=true \
+		CACHE_PATH="$PCACHE" \
+		CACHE_TTL=60 \
+		CACHE_MAX_SIZE=536870912 \
+		ASYNC_PLUGIN_ENABLED=true \
+		ASYNC_RESPONSE_TIMEOUT=6 \
+		PLUGIN_TIMEOUT=10 \
+		CONCURRENCY=6 \
+		GOMAXPROCS=2 \
+		OPTIMIZE_MEMORY=true \
+		TZ=Asia/Shanghai
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}

@@ -1,0 +1,55 @@
+{
+	"luci-app-zerotier": {
+		"description": "Grant access to ZeroTier control helper",
+		"read": {
+			"file": {
+				"/usr/bin/ztctl status": [
+					"exec"
+				],
+				"/usr/bin/ztctl join *": [
+					"exec"
+				],
+				"/usr/bin/ztctl leave *": [
+					"exec"
+				],
+				"/usr/bin/ztctl restart": [
+					"exec"
+				],
+				"/usr/bin/ztctl enable": [
+					"exec"
+				],
+				"/usr/bin/ztctl disable": [
+					"exec"
+				],
+				"/usr/bin/ztctl routed-state *": [
+					"exec"
+				]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/bin/ztctl join *": [
+					"exec"
+				],
+				"/usr/bin/ztctl leave *": [
+					"exec"
+				],
+				"/usr/bin/ztctl flag *": [
+					"exec"
+				],
+				"/usr/bin/ztctl restart": [
+					"exec"
+				],
+				"/usr/bin/ztctl enable": [
+					"exec"
+				],
+				"/usr/bin/ztctl disable": [
+					"exec"
+				],
+				"/usr/bin/ztctl routed *": [
+					"exec"
+				]
+			}
+		}
+	}
+}

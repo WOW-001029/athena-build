@@ -1,0 +1,146 @@
+#!/bin/sh
+# 零叠（ZeroTier）管理脚本 —— 供 LuCI 页面调用
+# 用法: ztctl status | join <16位网络ID> | leave <id> | flag <id> <managed|global|default|dns> <0|1> | enable | disable
+
+CLI=/usr/bin/zerotier-cli
+CFG=/etc/config/zerotier
+
+running() { pidof zerotier-one >/dev/null 2>&1 && echo 1 || echo 0; }
+
+valid_id() { 
+
+case "$1" in ????????* ) echo "$1" | grep -Eq '^[0-9a-fA-F]{16}$' && return 0 ;; esac; return 1; }
+
+cmd_status() {
+	_info=$($CLI info 2>/dev/null)
+	_addr=$(printf '%s' "$_info" | awk '{print $3}')
+	_ver=$(printf '%s' "$_info" | awk '{print $4}')
+	_state=$(printf '%s' "$_info" | awk '{print $5}')
+	echo "STATE|$(running)|$_ver|$_addr|$_state"
+	$CLI -j listnetworks 2>/dev/null | awk '
+	function emit() { if (id != "") printf "NET|%s|%s|%s|%s|%s|%s|%s\n", id, (nm==""?"-":nm), (st==""?"-":st), (ty==""?"-":ty), (dv==""?"-":dv), (ips==""?"-":ips), (am=="true"?"1":"0") }
+	/^ \{$/ { id=""; nm=""; st=""; ty=""; dv=""; ips=""; am=""; inarr=0; next }
+	/^ \},?$/ { if (id != "") emit(); id=""; inarr=0; next }
+	{
+		if (inarr) {
+			if ($0 ~ /^ *\]/) { inarr=0 } else {
+				l=$0; gsub(/[",]/,"",l); gsub(/^ +| +$/,"",l)
+				if (l != "") ips = (ips == "" ? l : ips " ")
+			}
+			next
+		}
+		if ($0 ~ /^  "/) {
+			k=$0; sub(/^  "/,"",k); sub(/":.*/,"",k)
+			v=$0; sub(/^  "[^"]*": /,"",v); sub(/,$/,"",v); gsub(/"/,"",v)
+			if (k == "id") id = v
+			else if (k == "name") nm = v
+			else if (k == "status") st = v
+			else if (k == "type") ty = v
+			else if (k == "portDeviceName") dv = v
+			else if (k == "allowManaged") am = v
+			else if (k == "assignedAddresses") inarr = 1
+		}
+	}
+	END { if (id != "") emit() }
+	'
+}
+
+cmd_join() {
+	_id="$1"
+	valid_id "$_id" || { echo "err 网络ID 必须是 16 位十六进制（例如 8056c2e21c000001）"; return 1; }
+	_r=$($CLI join "$_id" 2>&1)
+	case "$_r" in
+		200*) : ;;
+		*) echo "err $(_esc "$_r")"; return 1 ;;
+	esac
+	# 记录到 UCI，便于开机重连与防火墙标记
+	if ! uci show zerotier 2>/dev/null | grep -q "id='$_id'"; then
+		uci add zerotier network >/dev/null
+		uci set zerotier.@network[-1].id="$_id"
+		uci set zerotier.@network[-1].allow_managed='1'
+		uci commit zerotier
+	fi
+	sleep 1
+	echo "ok 已加入 $_id（如未生效请到 my.zerotier.com 勾选授权）"
+}
+
+cmd_leave() {
+	_id="$1"
+	valid_id "$_id" || { echo "err 网络ID 不合法"; return 1; }
+	$CLI leave "$_id" >/dev/null 2>&1
+	uci show zerotier 2>/dev/null | grep -F "id='$_id'" | while IFS=. read -r _s _rest; do
+		_sec=$(printf '%s' "$_rest" | cut -d. -f1)
+		[ -n "$_sec" ] && uci delete "zerotier.$_sec" 2>/dev/null
+	done
+	uci commit zerotier 2>/dev/null
+	echo "ok 已退出 $_id"
+}
+
+cmd_flag() {
+	_id="$1"; _k="$2"; _v="$3"
+	valid_id "$_id" || { echo "err 网络ID 不合法"; return 1; }
+	case "$_k" in managed|global|default|dns) : ;; *) echo "err 未知选项"; return 1 ;; esac
+	case "$_v" in 0|1) : ;; *) echo "err 值必须是 0 或 1"; return 1 ;; esac
+	_sec=""
+	for _s in $(uci show zerotier 2>/dev/null | sed -n "s/^zerotier\.\([^.]*\)\.id='$_id'$/\1/p"); do _sec="$_s"; done
+	if [ -z "$_sec" ]; then
+		uci add zerotier network >/dev/null
+		_sec=$(uci show zerotier | sed -n "s/^zerotier\.\(@network\[[0-9]*\]\).*/\1/p" | tail -1)
+		[ -z "$_sec" ] && { echo "err 无法创建配置"; return 1; }
+		uci set "zerotier.$_sec.id=$_id"
+	fi
+	uci set "zerotier.$_sec.allow_$_k=$_v"
+	uci commit zerotier
+	/etc/init.d/zerotier restart >/dev/null 2>&1
+	echo "ok 已设置 $_id 的 allow_$_k=$_v（服务已重启）"
+}
+
+_esc() { printf '%s' "$1" | tr '\n\r\t' '   '; }
+
+cmd_routed() {
+	_id="$1"; _val="$2"
+	valid_id "$_id" || { echo "err 网络 ID 格式不对"; return 1; }
+	case "$_val" in
+		on|1) _v=1 ;;
+		off|0) _v=0 ;;
+		*) echo "usage: ztctl routed <id> on|off"; return 1 ;;
+	esac
+	# UCI 段名不一定等于网络 ID（通常叫 earth），先按 id 反查
+	_sec=$(uci -q show zerotier | grep -F ".id='$_id'" | head -1 | cut -d. -f2)
+	[ -z "$_sec" ] && _sec="$_id"
+	uci set "zerotier.$_sec.fw_allow_forward=$_v"
+	uci set "zerotier.$_sec.fw_allow_masq=$_v"
+	uci set "zerotier.$_sec.fw_allow_input=$_v"
+	uci commit zerotier
+	/etc/init.d/zerotier restart >/dev/null 2>&1
+	sleep 2
+	fw4 reload >/dev/null 2>&1
+	if [ "$_v" = "1" ]; then echo "ok 已开启：ZeroTier 客户端可访问本机局域网（192.168.100.0/24）"; else echo "ok 已关闭：ZeroTier 只作为单个设备使用"; fi
+}
+
+cmd_routed_state() {
+	_id="$1"
+	if [ -z "$_id" ]; then
+		_id=$(uci -q show zerotier 2>/dev/null | grep -o "\.id='[0-9a-f]\{16\}'" | head -1 | sed "s/.*='//; s/'//")
+	fi
+	valid_id "$_id" || { echo "err 网络 ID 格式不对"; return 1; }
+	_sec=$(uci -q show zerotier | grep -F ".id='$_id'" | head -1 | cut -d. -f2)
+	[ -z "$_sec" ] && _sec="$_id"
+	_f=$(uci -q get "zerotier.$_sec.fw_allow_forward"); _m=$(uci -q get "zerotier.$_sec.fw_allow_masq")
+	[ -z "$_f" ] && _f=0
+	[ -z "$_m" ] && _m=0
+	if [ "$_f" = "1" ] && [ "$_m" = "1" ]; then echo "ON"; else echo "OFF"; fi
+}
+
+case "$1" in
+	status) cmd_status ;;
+	join) cmd_join "$2" ;;
+	leave) cmd_leave "$2" ;;
+	flag) cmd_flag "$2" "$3" "$4" ;;
+	routed) cmd_routed "$2" "$3" ;;
+	routed-state) cmd_routed_state "$2" ;;
+	enable) /etc/init.d/zerotier enable >/dev/null 2>&1; uci set zerotier.global.enabled='1' 2>/dev/null; uci commit zerotier 2>/dev/null; /etc/init.d/zerotier start >/dev/null 2>&1; echo "ok 已启用" ;;
+	disable) /etc/init.d/zerotier stop >/dev/null 2>&1; /etc/init.d/zerotier disable >/dev/null 2>&1; uci set zerotier.global.enabled='0' 2>/dev/null; uci commit zerotier 2>/dev/null; echo "ok 已停用" ;;
+	restart) /etc/init.d/zerotier restart >/dev/null 2>&1; echo "ok 已重启" ;;
+	*) echo "usage: ztctl status|join|leave|flag|routed|routed-state|enable|disable|restart" ;;
+esac

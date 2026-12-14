@@ -1,0 +1,1115 @@
+#!/bin/sh
+# LibreTV 影视站入口 CGI：登录鉴权 + 静态文件分发
+SITE=/srv/libtv/www
+CFG=/etc/libtv/config
+USERS=/etc/libtv/users
+SECRET=/etc/libtv/secret
+DATA=/etc/libtv/data
+SRC_FILE=/etc/libtv/sources.tsv
+CROOT=/tmp/tvcache
+mkdir -p "$CROOT" 2>/dev/null
+IMGC=$CROOT/tvimg
+CN=libtv
+
+AUTH_ENABLED=1
+[ -f "$CFG" ] && . "$CFG"
+
+now=$(date +%s)
+path=${PATH_INFO:-/}
+[ -z "$path" ] && path=/
+# 站点前缀：/login -> 空；/cgi-bin/tv/login -> /cgi-bin/tv（支持被反代到根路径）
+PFX=$(printf '%s' "$path" | sed 's#/[^/]*$##')
+# 外部访问前缀：nginx 反代时通过 X-Forwarded-Prefix 告知（根路径传空串）；
+# 未提供时按 CGI 的挂载目录推导（直连 /cgi-bin/tv 的场景）
+if [ "${HTTP_X_FORWARDED_PREFIX+set}" = "set" ]; then
+	# nginx 反代时告知外部前缀：根路径传 "/"
+	WPFX="${HTTP_X_FORWARDED_PREFIX%/}"
+else
+	# 直连场景：SCRIPT_NAME 本身就是挂载目录，如 /cgi-bin/tv
+	WPFX="${SCRIPT_NAME:-/cgi-bin/tv}"
+	WPFX="${WPFX%/}"
+fi
+[ "$WPFX" = "/" ] && WPFX="" 
+
+cast_img() {
+	_nm=$(urldec "$(qparam name)")
+	[ -n "$_nm" ] || return 1
+	mkdir -p $CROOT/tvcast 2>/dev/null
+	_k=$(printf '%s' "$_nm" | md5sum | cut -d' ' -f1)
+	_f=$CROOT/tvcast/$_k.img
+	_t=$CROOT/tvcast/$_k.type
+	if [ -s "$_f" ]; then
+		cat "$_f"
+		return 0
+	fi
+	_h=$(curl -sL -m 15 --connect-timeout 8 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' -G --data-urlencode "q=$_nm 演员" --data-urlencode 'form=HDRSC2' --data-urlencode 'first=1' 'https://cn.bing.com/images/search' 2>/dev/null)
+	[ -n "$_h" ] || return 1
+	_url=$(printf '%s' "$_h" | grep -o 'murl&quot;:&quot;https\?://[^&"]*' | head -1 | sed 's/.*quot;:&quot;//')
+	[ -n "$_url" ] || return 1
+	curl -sL -m 15 --connect-timeout 8 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122' -e "https://cn.bing.com/" -o "$_f" "$_url" 2>/dev/null
+	_sz=$(wc -c < "$_f" 2>/dev/null || echo 0)
+	[ "$_sz" -gt 2000 ] || { rm -f "$_f"; return 1; }
+	cat "$_f"
+}
+
+img_proxy() {
+	q=${QUERY_STRING:-}
+	u=''
+	old=$IFS
+	IFS='&'
+	for kv in $q; do
+		case "$kv" in u=*) u=${kv#u=} ;; esac
+	done
+	IFS=$old
+	u=$(urldec "$u")
+	case "$u" in
+		http://*|https://*) ;;
+		*) printf 'Status: 400 Bad Request
+Content-Type: text/plain
+
+bad url
+'; return 0 ;;
+	esac
+	case "$u" in
+		*.webp*) ct=image/webp ;;
+		*.png*) ct=image/png ;;
+		*.gif*) ct=image/gif ;;
+		*) ct=image/jpeg ;;
+	esac
+	mkdir -p "$IMGC" 2>/dev/null
+	key=$(printf '%s' "$u" | sha256sum | cut -d' ' -f1)
+	cache="$IMGC/$key"
+	if [ -s "$cache" ]; then
+		printf 'Content-Type: %s
+Cache-Control: public, max-age=86400
+
+' "$ct"
+		cat "$cache"
+		return 0
+	fi
+	tmp="$cache.$$"
+	curl -sL --max-time 20 --connect-timeout 8 -H 'Referer: https://movie.douban.com/' 		-A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36' 		-o "$tmp" "$u" 2>/dev/null
+	if [ -s "$tmp" ]; then
+		mv "$tmp" "$cache" 2>/dev/null
+		_n=$(ls -1 "$IMGC" 2>/dev/null | wc -l)
+		[ "$_n" -gt 120 ] && ls -t "$IMGC"/* 2>/dev/null | tail -n +121 | while read -r f; do rm -f "$f"; done
+		_kb=$(du -sk "$IMGC" 2>/dev/null | cut -f1)
+		if [ "${_kb:-0}" -gt 8192 ]; then
+			ls -t "$IMGC"/* 2>/dev/null | tail -n +41 | while read -r f; do rm -f "$f"; done
+		fi
+		printf 'Content-Type: %s
+Cache-Control: public, max-age=86400
+
+' "$ct"
+		cat "$cache"
+	else
+		rm -f "$tmp" 2>/dev/null
+		printf 'Status: 502 Bad Gateway
+Content-Type: text/plain
+
+image fetch failed
+'
+	fi
+}
+
+case "$path" in
+	*..*) path=/__bad__ ;;
+esac
+
+cookie_val() {
+	printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n "s/^ *$CN=//p" | head -1
+}
+
+sign() {
+	printf '%s' "$1:$2:$(cat "$SECRET" 2>/dev/null)" | sha256sum | cut -d' ' -f1
+}
+
+check_session() {
+	[ "$AUTH_ENABLED" = "1" ] || return 0
+	v=$(cookie_val)
+	[ -n "$v" ] || return 1
+	u=$(printf '%s' "$v" | cut -d. -f1)
+	e=$(printf '%s' "$v" | cut -d. -f2)
+	s=$(printf '%s' "$v" | cut -d. -f3)
+	[ -n "$u" ] && [ -n "$e" ] && [ -n "$s" ] || return 1
+	case "$e" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$e" -gt "$now" ] || return 1
+	[ "$(sign "$e" "$u")" = "$s" ] || return 1
+	return 0
+}
+
+login_page() {
+	cat <<'EOF'
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex,nofollow">
+<title>LibreTV - 登录</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0a;color:#e5e7eb;
+     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.box{width:100%;max-width:380px;padding:36px 32px;background:#111;border:1px solid #262626;border-radius:14px;
+     box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:6px}
+.brand svg{width:30px;height:30px;color:#9ca3af}
+h1{font-size:26px;font-weight:700;background:linear-gradient(90deg,#60a5fa,#f472b6);-webkit-background-clip:text;
+   background-clip:text;color:transparent}
+.sub{text-align:center;color:#6b7280;font-size:13px;margin-bottom:26px}
+label{display:block;font-size:12px;color:#9ca3af;margin:14px 0 6px}
+input[type=text],input[type=password]{width:100%;padding:12px 14px;background:#0a0a0a;border:1px solid #333;
+     border-radius:8px;color:#fff;font-size:14px;outline:none;transition:border-color .15s}
+input[type=text]:focus,input[type=password]:focus{border-color:#e5e7eb}
+.remember{display:flex;align-items:center;gap:8px;margin:16px 0 4px;font-size:13px;color:#9ca3af;cursor:pointer;
+     user-select:none}
+.remember input{width:15px;height:15px;accent-color:#e5e7eb;cursor:pointer}
+button{width:100%;margin-top:20px;padding:12px;background:#fff;color:#000;border:0;border-radius:8px;
+     font-size:15px;font-weight:600;cursor:pointer;transition:background .15s}
+button:hover{background:#e5e7eb}
+.err{margin-top:16px;padding:10px 12px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4);
+     border-radius:8px;color:#fca5a5;font-size:13px;text-align:center}
+.tip{margin-top:22px;text-align:center;font-size:11px;color:#4b5563;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="brand">
+    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+    </svg>
+    <h1>LibreTV</h1>
+  </div>
+  <p class="sub">自由观影，畅享精彩</p>
+  <form method="post" action="login" id="loginForm">
+    <label for="u">用户名</label>
+    <input type="text" id="u" name="user" autocomplete="username" required autofocus>
+    <label for="p">密码</label>
+    <input type="password" id="p" name="pass" autocomplete="current-password" required>
+    <label class="remember"><input type="checkbox" id="r" name="remember" value="1"> 记住用户名和密码</label>
+    <button type="submit">登 录</button>
+EOF
+	[ -n "$1" ] && printf '    <div class="err">%s</div>\n' "$1"
+	cat <<'EOF'
+  </form>
+  <p class="tip">「记住用户名和密码」只保存在本机浏览器里，不会上传；<br>公用设备请不要勾选。</p>
+  <p class="tip" style="margin-top:14px"><a href="register" style="color:#93c5fd;text-decoration:none">没有账号？注册一个</a></p>
+</div>
+<script>
+(function () {
+  var K = 'libtv_login';
+  try {
+    var s = JSON.parse(localStorage.getItem(K) || 'null');
+    if (s && s.u) {
+      document.getElementById('u').value = s.u;
+      document.getElementById('r').checked = true;
+      if (s.p) document.getElementById('p').value = s.p;
+    }
+  } catch (e) {}
+  document.getElementById('loginForm').addEventListener('submit', function () {
+    try {
+      if (document.getElementById('r').checked) {
+        localStorage.setItem(K, JSON.stringify({
+          u: document.getElementById('u').value,
+          p: document.getElementById('p').value
+        }));
+      } else {
+        localStorage.removeItem(K);
+      }
+    } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
+EOF
+}
+
+urldec() {
+	printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+
+qparam() {
+	printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1
+}
+
+UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+
+# 分享页 -> 真实 m3u8（ffzy/dytt 这类源给的是 /share/<hash> 页面）
+resolve_share() {
+	_u="$1"
+	_html=$(curl -sL --max-time 12 --connect-timeout 8 -A "$UA" -H 'Referer: https://www.google.com/' "$_u" 2>/dev/null)
+	[ -n "$_html" ] || return 1
+	_rel=$(printf '%s' "$_html" | grep -o '"/[^"]*\.m3u8[^"]*"' | head -1 | tr -d '"')
+	[ -n "$_rel" ] || _rel=$(printf '%s' "$_html" | grep -o "https\?://[^\"' ]*\.m3u8[^\"' ]*" | head -1)
+	[ -n "$_rel" ] || return 1
+	case "$_rel" in
+		http*) printf '%s' "$_rel" ;;
+		/*) printf '%s%s' "$(printf '%s' "$_u" | sed -n 's#^\(https\?://[^/]*\).*#\1#p')" "$_rel" ;;
+		*) printf '%s/%s' "${_u%/*}" "$_rel" ;;
+	esac
+}
+
+# 探测播放地址：清晰度(RESOLUTION)、码率、TTFB、首分片速度；结果缓存 10 分钟
+probe_url() {
+	_u="$1"
+	case "$_u" in
+		http://*|https://*) ;;
+		*) json_head; printf '{"ok":false,"err":"badurl"}\n'; return 0 ;;
+	esac
+	case "$_u" in
+		*.m3u8*) _real="$_u" ;;
+		*) _real=$(resolve_share "$_u") ;;
+	esac
+	case "$_real" in
+		http*) ;;
+		*) json_head; printf '{"ok":false,"err":"resolve"}\n'; return 0 ;;
+	esac
+
+	mkdir -p $CROOT/tvprobe 2>/dev/null
+	_key=$(printf 'v3:%s' "$_real" | sha256sum | cut -d' ' -f1)
+	_cf=$CROOT/tvprobe/$_key
+	if [ -s "$_cf" ]; then json_head; cat "$_cf"; return 0; fi
+
+	_tmp=/tmp/tvp.$$
+	_st=$(curl -s --max-time 9 --connect-timeout 6 -A "$UA" -o "$_tmp" -w '%{http_code} %{time_starttransfer}' "$_real" 2>/dev/null)
+	_code=${_st%% *}
+	_ttfb=${_st##* }
+	if [ "$_code" != "200" ] || [ ! -s "$_tmp" ]; then
+		rm -f "$_tmp" 2>/dev/null
+		json_head; printf '{"ok":false,"code":"%s"}\n' "$_code"; return 0
+	fi
+	_h=$(sed -n 's/.*RESOLUTION=[0-9]*x\([0-9]*\).*/\1/p' "$_tmp" | sort -n | tail -1)
+	[ -n "$_h" ] || _h=0
+	_bw=$(sed -n 's/.*BANDWIDTH=\([0-9]*\).*/\1/p' "$_tmp" | sort -n | tail -1)
+	[ -n "$_bw" ] || _bw=0
+	_ms=$(awk -v t="$_ttfb" 'BEGIN{printf "%d", t*1000}')
+	_speed=0
+	if ! grep -q 'EXT-X-STREAM-INF' "$_tmp"; then
+		_seg=$(grep -v '^#' "$_tmp" | head -1 | tr -d '\r')
+		case "$_seg" in
+			http*) _su=$_seg ;;
+			/*) _su=$(printf '%s' "$_real" | sed -n 's#^\(https\?://[^/]*\).*#\1#p')$_seg ;;
+			'') _su='' ;;
+			*) _su="${_real%/*}/$_seg" ;;
+		esac
+		if [ -n "$_su" ]; then
+			_sp=$(curl -s --max-time 6 -r 0-196607 -o /dev/null -A "$UA" -w '%{speed_download}' "$_su" 2>/dev/null)
+			_speed=$(awk -v s="${_sp:-0}" 'BEGIN{printf "%d", s*8/1024}')
+		fi
+	fi
+	rm -f "$_tmp" 2>/dev/null
+	_out=$(printf '{"ok":true,"url":"%s","code":"%s","height":%s,"bandwidth":%s,"ttfb":%s,"speed":%s}' \
+		"$(printf '%s' "$_real" | sed 's/\\/\\\\/g; s/"/\\"/g')" "$_code" "$_h" "$_bw" "$_ms" "$_speed")
+	printf '%s' "$_out" > "$_cf"
+	ls -t $CROOT/tvprobe/* 2>/dev/null | tail -n +201 | while read -r _f; do rm -f "$_f"; done
+	json_head; printf '%s\n' "$_out"
+}
+
+# 豆瓣热门（直接转发豆瓣 j/search_subjects）
+douban_list() {
+	_type=$(urldec "$(qparam type)")
+	_tag=$(urldec "$(qparam tag)")
+	_page=$(qparam page)
+	[ -n "$_type" ] || _type=movie
+	[ -n "$_tag" ] || _tag=热门
+	case "$_page" in ''|*[!0-9]*) _page=1 ;; esac
+	_start=$(( (_page - 1) * 20 ))
+	mkdir -p $CROOT/tvdouban 2>/dev/null
+	_key=$(printf '%s|%s|%s' "$_type" "$_tag" "$_page" | sha256sum | cut -d' ' -f1)
+	_cf=$CROOT/tvdouban/$_key
+	if [ -s "$_cf" ]; then json_head; cat "$_cf"; return 0; fi
+	# note: 中文 tag 必须交给 curl 编码，直接拼进 URL 豆瓣会返回 400
+	_out=$(curl -s -G --max-time 10 --connect-timeout 8 -H 'Referer: https://movie.douban.com/' -A "$UA" \
+		--data-urlencode "type=$_type" --data-urlencode "tag=$_tag" \
+		--data "page_limit=20" --data "page_start=$_start" \
+		"https://movie.douban.com/j/search_subjects" 2>/dev/null)
+	case "$_out" in
+		'{'*) ;;
+		*) json_head; printf '{"subjects":[]}\n'; return 0 ;;
+	esac
+	printf '%s' "$_out" | head -c 60000 > "$_cf"
+	json_head; cat "$_cf"
+}
+
+post_body() {
+	body=''
+	if [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+		body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+	fi
+	printf '%s' "$body"
+}
+
+body_field() {
+	printf '%s' "$1" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1
+}
+
+# 当前登录用户（鉴权关闭时统一为 guest）
+session_user() {
+	v=$(cookie_val)
+	[ -n "$v" ] && printf '%s' "$v" | cut -d. -f1
+}
+
+hist_file() {
+	u="$1"
+	[ -n "$u" ] || return 1
+	printf '%s/%s/history.tsv' "$DATA" "$u"
+}
+
+json_head() {
+	printf 'Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n'
+}
+
+history_get() {
+	u="$1"
+	f=$(hist_file "$u") || { json_head; printf '{"items":[]}\n'; return; }
+	json_head
+	if [ ! -s "$f" ]; then printf '{"items":[]}\n'; return; fi
+	printf '{"items":['
+	awk -F'\t' 'BEGIN{first=1}
+	{
+		id=$2; t=$3; ep=$4; en=$5; pos=$6; dur=$7; url=$8; pic=$9; ts=$1;
+		gsub(/\\/,"\\\\",t); gsub(/"/,"\\\"",t);
+		gsub(/\\/,"\\\\",en); gsub(/"/,"\\\"",en);
+		gsub(/\\/,"\\\\",url); gsub(/"/,"\\\"",url);
+		gsub(/\\/,"\\\\",pic); gsub(/"/,"\\\"",pic);
+		if(!first) printf ","; first=0;
+		printf "{\"ts\":%s,\"id\":\"%s\",\"title\":\"%s\",\"ep\":%s,\"epname\":\"%s\",\"pos\":%s,\"dur\":%s,\"url\":\"%s\",\"pic\":\"%s\"}", ts, id, t, ep, en, pos, dur, url, pic
+	}' "$f"
+	printf ']}\n'
+}
+
+history_post() {
+	u="$1"
+	b=$(post_body)
+	get() { urldec "$(body_field "$b" "$1")"; }
+	act=$(get act)
+	f=$(hist_file "$u") || return 0
+	if [ "$act" = "clear" ]; then
+		rm -f "$f" "$f".tmp.*
+		json_head; printf '{"ok":true}\n'; return 0
+	fi
+	id=$(get id); title=$(get title); ep=$(get ep); en=$(get epname)
+	# 删除单条记录（按 id+ep 精确匹配）
+	if [ "$act" = "del" ]; then
+		epn=$(get ep)
+		case "$epn" in ''|*[!0-9]*) epn=0 ;; esac
+		if [ -z "$id" ] || [ ! -s "$f" ]; then
+			json_head; printf '{"ok":false,"msg":"missing id"}
+'; return 0
+		fi
+		_key=$(printf '%s:%s' "$(printf '%s' "$id" | tr '	
+' '   ')" "$epn")
+		_t="$f.tmp.$$"
+		awk -F'	' -v k="$_key" '!($2":"$4 == k)' "$f" > "$_t"
+		mv "$_t" "$f"
+		chmod 600 "$f" 2>/dev/null
+		json_head; printf '{"ok":true}
+'; return 0
+	fi
+	pos=$(get pos); dur=$(get dur); url=$(get url); pic=$(get pic)
+	# 数字字段兜底
+	case "$ep" in ''|*[!0-9]*) ep=0 ;; esac
+	case "$pos" in ''|*[!0-9.]*) pos=0 ;; esac
+	case "$dur" in ''|*[!0-9.]*) dur=0 ;; esac
+	if [ -z "$id" ]; then
+		printf 'Status: 400 Bad Request\r\n'; json_head; printf '{"ok":false,"msg":"missing id"}\n'; return 0
+	fi
+	# 制表符/换行会破坏存储格式，直接剔除
+	clean() { printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-400; }
+	id=$(clean "$id"); title=$(clean "$title"); en=$(clean "$en"); url=$(clean "$url"); pic=$(clean "$pic")
+	mkdir -p "$DATA/$u" 2>/dev/null
+	chmod 700 "$DATA/$u" 2>/dev/null
+	tmp="$f.tmp.$$"
+	{
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$id" "$title" "$ep" "$en" "$pos" "$dur" "$url" "$pic"
+		[ -s "$f" ] && awk -F'\t' -v k="$id:$ep" '!($2":"$4 == k)' "$f"
+	} | head -n 200 > "$tmp"
+	mv "$tmp" "$f"
+	chmod 600 "$f" 2>/dev/null
+	json_head; printf '{"ok":true}\n'
+}
+
+sources_get() {
+	json_head
+	printf '{"items":['
+	first=1
+	if [ -s "$SRC_FILE" ]; then
+		while IFS='|' read -r id name api; do
+			[ -n "$id" ] || continue
+			[ $first = 1 ] || printf ','
+			first=0
+			printf '{"id":"%s","name":"%s","api":"%s"}' \
+				"$id" \
+				"$(printf '%s' "$name" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+				"$(printf '%s' "$api" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+		done < "$SRC_FILE"
+	fi
+	printf ']}\n'
+}
+
+# ---------- 小雅 / 网盘（Alist 后端）----------
+YA_CONF=/etc/libtv/ya.conf
+YA_TOKF=/tmp/yatoken
+
+ya_conf() {
+	[ -f "$YA_CONF" ] || return 1
+	. "$YA_CONF"
+	[ -n "$BASE" ] || return 1
+}
+
+ya_login() {
+	ya_conf || return 1
+	_now=$(date +%s)
+	if [ -s "$YA_TOKF" ]; then
+		_exp=$(cut -d' ' -f1 "$YA_TOKF" 2>/dev/null)
+		if [ "${_exp:-0}" -gt "$_now" ] 2>/dev/null; then
+			TOKEN=$(cut -d' ' -f2 "$YA_TOKF")
+			[ -n "$TOKEN" ] && return 0
+		fi
+	fi
+	_js=$(printf '{"username":"%s","password":"%s"}' "$USER" "$PASS")
+	_r=$(curl -s --max-time 8 -H 'Content-Type: application/json' -d "$_js" "$BASE/api/auth/login" 2>/dev/null)
+	TOKEN=$(printf '%s' "$_r" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+	[ -n "$TOKEN" ] || return 1
+	printf '%s %s\n' $((_now + 2400)) "$TOKEN" > "$YA_TOKF"
+}
+
+ya_post() {
+	ya_login || { printf '{"code":401,"message":"alist 未就绪"}'; return 1; }
+	curl -s --max-time 20 -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
+		-d "$2" "$BASE/api/$1" 2>/dev/null
+}
+
+yj() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+ya_status() {
+	json_head
+	if ya_login; then
+		printf '{"ok":true,"base":"%s"}\n' "$(yj "$BASE")"
+	else
+		printf '{"ok":false,"msg":"未配置或未启动"}\n'
+	fi
+}
+
+ya_list() {
+	_p=$(urldec "$(qparam path)")
+	[ -n "$_p" ] || _p=/
+	_b=$(printf '{"path":"%s","password":"","page":1,"per_page":0,"refresh":false}' "$(yj "$_p")")
+	json_head
+	ya_post fs/list "$_b"
+	printf '\n'
+}
+
+ya_search() {
+	_w=$(urldec "$(qparam wd)")
+	_p=$(urldec "$(qparam path)")
+	[ -n "$_p" ] || _p=/
+	_b=$(printf '{"parent":"%s","keywords":"%s","scope":0,"page":1,"per_page":60,"password":""}' "$(yj "$_p")" "$(yj "$_w")")
+	json_head
+	ya_post fs/search "$_b"
+	printf '\n'
+}
+
+ya_norm() {
+	printf '%s' "$1" | tr -d ' 　[]【】()（）·.,，。-_—:：!！?？' | tr 'A-Z' 'a-z'
+}
+
+ya_videos() {
+	# $1 = 目录虚拟路径；输出 "路径<TAB>名字"，含一层子目录
+	ya_login || return 0
+	_tok=$TOKEN
+	_b=$(printf '{"path":"%s","password":"","page":1,"per_page":0,"refresh":false}' "$(yj "$1")")
+	_r=$(curl -s --max-time 12 -H "Authorization: $TOKEN" -H 'Content-Type: application/json' -d "$_b" "$BASE/api/fs/list" 2>/dev/null)
+	_sub=$(printf '%s' "$_r" | awk '{
+		n = split($0, P, "\"virtual_path\":\"");
+		for (i = 2; i <= n; i++) {
+			vp = P[i]; sub(/".*/, "", vp);
+			nm = ""; j = index(P[i], "\"name\":\"");
+			if (j > 0) { nm = substr(P[i], j + 8); sub(/".*/, "", nm) }
+			if (vp != "" && nm != "") print vp "	" nm "	" (index(P[i], "\"is_dir\":true") > 0 ? 1 : 0)
+		}
+	}')
+	printf '%s
+' "$_sub" | while IFS='	' read -r _vp _nm _d; do
+		[ -n "$_vp" ] || continue
+		case "$_nm" in
+			*.mp4|*.mkv|*.ts|*.m4v|*.webm|*.mov|*.avi|*.MP4|*.MKV|*.TS) printf '%s	%s
+' "$_vp" "$_nm" ;;
+			*)
+				if [ "$_d" = "1" ]; then
+					_b2=$(printf '{"path":"%s","password":"","page":1,"per_page":0,"refresh":false}' "$(yj "$_vp")")
+					_r2=$(curl -s --max-time 12 -H "Authorization: $TOKEN" -H 'Content-Type: application/json' -d "$_b2" "$BASE/api/fs/list" 2>/dev/null)
+					printf '%s' "$_r2" | awk '{
+						n = split($0, P, "\"virtual_path\":\"");
+						for (i = 2; i <= n; i++) {
+							vp = P[i]; sub(/".*/, "", vp);
+							nm = ""; j = index(P[i], "\"name\":\"");
+							if (j > 0) { nm = substr(P[i], j + 8); sub(/".*/, "", nm) }
+							if (vp != "" && nm != "") print vp "	" nm
+						}
+					}' | while IFS='	' read -r _vp2 _nm2; do
+						case "$_nm2" in
+							*.mp4|*.mkv|*.ts|*.m4v|*.webm|*.mov|*.avi|*.MP4|*.MKV|*.TS) printf '%s	%s
+' "$_vp2" "$_nm2" ;;
+						esac
+					done
+				fi
+				;;
+		esac
+	done
+}
+
+ya_match() {
+	_t="$1"
+	if ! ya_login; then
+		json_head
+		printf '{"ok":false,"msg":"unauthorized","items":[]}\n'
+		return 0
+	fi
+	[ -n "$_t" ] || {
+		json_head
+		printf '{"ok":true,"items":[]}\n'
+		return 0
+	}
+	_nt=$(ya_norm "$_t")
+	_list=$(curl -s --max-time 12 -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
+		-d '{"path":"/分享","password":"","page":1,"per_page":0,"refresh":false}' "$BASE/api/fs/list" 2>/dev/null)
+	_out=''
+	_cnt=0
+	# 遍历 /分享 下每个挂载（或子目录）
+	_children=$(printf '%s' "$_list" | grep -o '"virtual_path":"[^"]*"' | sed 's/^"virtual_path":"//; s/"$//' | while IFS= read -r _vp; do
+		[ -n "$_vp" ] || continue
+		_nm=${_vp##*/}
+		printf '%s	%s
+' "$_vp" "$_nm"
+	done)
+	_oldifs=$IFS
+	IFS='
+'
+	for _row in $_children; do
+		[ "$_cnt" -ge 6 ] && break
+		_vp=$(printf '%s' "$_row" | cut -f1)
+		_nm=$(printf '%s' "$_row" | cut -f2)
+		_nn=$(ya_norm "$_nm")
+		case "$_nn" in
+			*"$_nt"*) _hit=1 ;;
+			*) case "$_nt" in *"$_nn"*) _hit=1 ;; *) _hit=0 ;; esac ;;
+		esac
+		if [ "$_hit" != "1" ]; then
+			continue
+		fi
+		_vids=$(ya_videos "$_vp")
+		_n=$(printf '%s' "$_vids" | grep -c . )
+		[ "$_n" -gt 0 ] || continue
+		_cnt=$((_cnt+1))
+		_vjson=''
+		while IFS='	' read -r vpath vname; do
+			[ -n "$vpath" ] || continue
+			_item="{\"name\":\"$(yj "$vname")\",\"path\":\"$(yj "$vpath")\"}"
+			[ -n "$_vjson" ] && _vjson="$_vjson,"
+			_vjson="$_vjson$_item"
+		done <<EOF2
+$(printf '%s\n' "$_vids" | head -n 40)
+EOF2
+		[ -n "$_out" ] && _out="$_out,"
+		_out="$_out{\"name\":\"$(yj "$_nm")\",\"path\":\"$(yj "$_vp")\",\"count\":$_n,\"videos\":[$_vjson]}"
+	done
+	IFS=$_oldifs
+	json_head
+	printf '{"ok":true,"items":[%s]}\n' "$_out"
+}
+
+ya_link() {
+	_p=$(urldec "$(qparam path)")
+	[ -n "$_p" ] || { json_head; printf '{"ok":false,"msg":"no path"}\n'; exit 0; }
+	_b=$(printf '{"path":"%s","password":""}' "$(yj "$_p")")
+	_r=$(ya_post fs/get "$_b")
+	_url=$(printf '%s' "$_r" | sed -n 's/.*"raw_url":"\([^"]*\)".*/\1/p')
+	_sign=$(printf '%s' "$_r" | sed -n 's/.*"sign":"\([^"]*\)".*/\1/p')
+	[ -n "$_url" ] || _url=""
+	# 本地 storage 的直链指向 127.0.0.1，浏览器访问不到 → 换成局域网地址
+	_h=${HTTP_HOST%%:*}; [ -n "$_h" ] || _h=192.168.100.1
+	case "$_url" in
+		http://127.0.0.1:5244/*) _url="http://$_h:5244${_url#http://127.0.0.1:5244}" ;;
+	esac
+	json_head
+	if [ -n "$_url" ]; then
+		printf '{"ok":true,"url":"%s"}\n' "$(yj "$_url")"
+	elif [ -n "$_sign" ]; then
+		printf '{"ok":true,"url":"http://%s:5244/d%s?sign=%s"}\n' "$_h" "$(yj "$_p")" "$(yj "$_sign")"
+	else
+		printf '{"ok":false,"msg":"%s"}\n' "$(yj "$(printf '%s' "$_r" | head -c 160)")"
+	fi
+}
+
+page_msg() {
+	printf 'Status: 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+	cat <<EOF
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LibreTV</title>
+<style>body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0a;
+color:#9ca3af;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;text-align:center;line-height:1.9}
+a{color:#e5e7eb}</style></head>
+<body><div><h2 style="color:#e5e7eb;font-size:20px">$1</h2><p>$2</p></div></body></html>
+EOF
+}
+
+serve_file() {
+	p="$1"
+	[ -n "$p" ] || p="/"
+	p=$(printf '%s' "$p" | sed 's#//*#/#g')
+	case "$p" in
+		*/) p="${p}index.html" ;;
+		*) [ -d "$SITE$p" ] && p="${p}/index.html" ;;
+	esac
+	f="$SITE$p"
+	[ -f "$f" ] || return 6
+	case "$f" in
+		*.html) ct='text/html; charset=utf-8' ;;
+		*.css) ct='text/css; charset=utf-8' ;;
+		*.js) ct='application/javascript; charset=utf-8' ;;
+		*.json) ct='application/json; charset=utf-8' ;;
+		*.png) ct='image/png' ;;
+		*.jpg|*.jpeg) ct='image/jpeg' ;;
+		*.svg) ct='image/svg+xml' ;;
+		*.ico) ct='image/x-icon' ;;
+		*.woff2) ct='font/woff2' ;;
+		*.txt) ct='text/plain; charset=utf-8' ;;
+		*) ct='application/octet-stream' ;;
+	esac
+	case "$f" in
+		*.html) cc='no-store' ;;
+		*.js|*.css) cc='no-cache' ;;
+		*.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg|*.ico|*.woff2|*.woff|*.ttf) cc='public, max-age=604800' ;;
+		*) cc='no-cache' ;;
+	esac
+	printf 'Content-Type: %s
+Cache-Control: %s
+
+' "$ct" "$cc"
+	cat "$f"
+}
+
+site_ready() {
+	[ -f "$SITE/index.html" ]
+}
+
+register_page() {
+	cat <<'EOF'
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex,nofollow">
+<title>LibreTV - 注册</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0a;color:#e5e7eb;
+     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:20px}
+.box{width:100%;max-width:380px;padding:36px 32px;background:#111;border:1px solid #262626;border-radius:14px;
+     box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:6px}
+h1{font-size:24px;font-weight:700;background:linear-gradient(90deg,#60a5fa,#f472b6);-webkit-background-clip:text;
+   background-clip:text;color:transparent}
+.sub{text-align:center;color:#6b7280;font-size:13px;margin-bottom:22px}
+label{display:block;font-size:12px;color:#9ca3af;margin:14px 0 6px}
+input{width:100%;padding:12px 14px;background:#0a0a0a;border:1px solid #333;border-radius:8px;color:#fff;font-size:14px;outline:none}
+input:focus{border-color:#e5e7eb}
+button{width:100%;margin-top:20px;padding:12px;background:#fff;color:#000;border:0;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer}
+button:hover{background:#e5e7eb}
+.err{margin-top:16px;padding:10px 12px;background:#7f1d1d33;border:1px solid #7f1d1d;border-radius:8px;color:#fca5a5;font-size:13px;line-height:1.5}
+.ok{margin-top:16px;padding:10px 12px;background:#14532d33;border:1px solid #14532d;border-radius:8px;color:#86efac;font-size:13px;line-height:1.5}
+.tip{text-align:center;color:#6b7280;font-size:12px;margin-top:26px;line-height:1.7}
+.tip a{color:#93c5fd;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="brand"><h1>LibreTV</h1></div>
+  <p class="sub">注册后即可登录，观看记录与进度<strong>只属于你自己</strong></p>
+  <form method="post" action="register" id="regForm">
+    <label for="u">用户名</label>
+    <input type="text" id="u" name="user" maxlength="24" autocomplete="username" required autofocus placeholder="1-24 位，字母数字 _ . -">
+    <label for="p">密码</label>
+    <input type="password" id="p" name="pass" minlength="4" autocomplete="new-password" required placeholder="至少 4 位">
+    <label for="p2">确认密码</label>
+    <input type="password" id="p2" name="pass2" minlength="4" autocomplete="new-password" required placeholder="再输一次">
+    <button type="submit">注 册</button>
+EOF
+	[ -n "$1" ] && printf '    <div class="err">%s</div>
+' "$1"
+	cat <<'EOF'
+  </form>
+  <p class="tip">已有账号？<a href="login">去登录</a></p>
+</div>
+</body>
+</html>
+EOF
+}
+
+handle_register() {
+	body=''
+	if [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+		body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+	fi
+	getf() { printf '%s' "$body" | tr '&' '
+' | sed -n "s/^$1=//p" | head -1; }
+	urldec() { printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\x/g')"; }
+
+	_cfg=/etc/libtv/config
+	[ -f "$_cfg" ] && . "$_cfg"
+	if [ "${REGISTER_ENABLED:-1}" = "0" ]; then
+		login_page '管理员已关闭注册'
+		return
+	fi
+
+	u=$(urldec "$(getf user)")
+	p=$(urldec "$(getf pass)")
+	p2=$(urldec "$(getf pass2)")
+
+	case "$u" in
+		''|*[!A-Za-z0-9_.-]*) register_page '用户名只能用字母、数字、下划线、点、短横线'; return ;;
+	esac
+	if [ ${#u} -gt 24 ]; then register_page '用户名最长 24 位'; return; fi
+	if [ ${#p} -lt 4 ]; then register_page '密码至少 4 位'; return; fi
+	if [ "$p" != "$p2" ]; then register_page '两次输入的密码不一致'; return; fi
+	if grep -q "^$u:" /etc/libtv/users 2>/dev/null; then
+		register_page '这个用户名已经被占用了，换一个'
+		return
+	fi
+
+	out=$(/usr/bin/libretvctl auth add "$u" "$p" 2>&1)
+	case "$out" in
+		err*) register_page "$(printf '%s' "$out" | sed 's/^err //')"; return ;;
+	esac
+
+	now=$(date +%s)
+	exp=$((now + 86400))
+	sig=$(sign "$exp" "$u")
+	printf 'Status: 302 Found
+'
+	printf 'Location: ./
+'
+	printf 'Set-Cookie: %s=%s.%s.%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400
+' "$CN" "$u" "$exp" "$sig"
+	printf 'Content-Type: text/plain
+Cache-Control: no-store
+
+Moved
+'
+}
+
+handle_login() {
+	body=''
+	if [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+		body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+	fi
+	getf() { printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1; }
+	urldec() { printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"; }
+
+	u=$(urldec "$(getf user)")
+	p=$(urldec "$(getf pass)")
+	rem=$(getf remember)
+
+	ok=0
+	salt=''
+	hash=''
+	if [ -n "$u" ] && [ -f "$USERS" ]; then
+		while IFS=: read -r fu fs fh; do
+			if [ "$fu" = "$u" ]; then
+				salt=$fs
+				hash=$fh
+				break
+			fi
+		done < "$USERS"
+		if [ -n "$hash" ]; then
+			calc=$(printf '%s' "$salt:$p" | sha256sum | cut -d' ' -f1)
+			[ "$calc" = "$hash" ] && ok=1
+		fi
+	fi
+
+	if [ "$ok" = "1" ]; then
+		ttl=86400
+		[ "$rem" = "1" ] && ttl=2592000
+		exp=$((now + ttl))
+		sig=$(sign "$exp" "$u")
+		printf 'Status: 302 Found\r\n'
+		printf 'Location: ./
+'
+		printf 'Set-Cookie: %s=%s.%s.%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%s\r\n' "$CN" "$u" "$exp" "$sig" "$ttl"
+		printf 'Content-Type: text/plain\r\nCache-Control: no-store\r\n\r\nMoved\n'
+	else
+		printf 'Status: 401 Unauthorized\r\n'
+		login_page '用户名或密码错误'
+	fi
+}
+
+case "$path" in
+	/__bad__)
+		printf 'Status: 404 Not Found\r\nContent-Type: text/plain\r\n\r\n'
+		;;
+	/logout)
+		printf 'Status: 302 Found\r\n'
+		printf 'Location: ./
+'
+		printf 'Set-Cookie: %s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n' "$CN"
+		printf 'Content-Type: text/plain\r\nCache-Control: no-store\r\n\r\nMoved\n'
+		;;
+	/login)
+		if [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+			handle_login
+		else
+			login_page ''
+		fi
+		;;
+	/register)
+		if [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+			handle_register
+		else
+			register_page ''
+		fi
+		;;
+	/|/index.html)
+		if check_session; then
+			if site_ready; then
+				serve_file /index.html
+			else
+				page_msg '站点已停用' '管理员可在路由器后台「服务 &gt; LibreTV 影视站」中重新启用。'
+			fi
+		else
+			login_page ''
+		fi
+		;;
+	/img)
+		if ! check_session; then
+			printf 'Status: 401 Unauthorized
+Content-Type: text/plain
+
+'
+			exit 0
+		fi
+		img_proxy
+		;;
+	/api/whoami)
+		u=$(session_user)
+		if [ "$AUTH_ENABLED" = "1" ] && ! check_session; then
+			printf 'Status: 401 Unauthorized\r\n'
+			json_head
+			printf '{"user":""}\n'
+		else
+			[ -n "$u" ] || u=guest
+			json_head
+			printf '{"user":"%s","auth":%s}\n' "$(printf '%s' "$u" | sed 's/[^A-Za-z0-9_.-]//g')" "$([ "$AUTH_ENABLED" = "1" ] && echo true || echo false)"
+		fi
+		;;
+	/api/history)
+		if ! check_session; then
+			printf 'Status: 401 Unauthorized\r\n'
+			json_head
+			printf '{"items":[],"msg":"unauthorized"}\n'
+			exit 0
+		fi
+		u=$(session_user)
+		[ -n "$u" ] || u=guest
+		case "${REQUEST_METHOD:-GET}" in
+			POST) history_post "$u" ;;
+			*) history_get "$u" ;;
+		esac
+		;;
+	/api/probe)
+		if ! check_session; then
+			json_head
+			printf '{"ok":false,"err":"auth"}\n'
+			exit 0
+		fi
+		probe_url "$(urldec "$(qparam u)")"
+		;;
+	/api/resolve)
+		if ! check_session; then
+			json_head
+			printf '{"ok":false,"err":"auth"}\n'
+			exit 0
+		fi
+		_r=$(resolve_share "$(urldec "$(qparam u)")")
+		json_head
+		if [ -n "$_r" ]; then
+			printf '{"ok":true,"url":"%s"}\n' "$(printf '%s' "$_r" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+		else
+			printf '{"ok":false}\n'
+		fi
+		;;
+	/api/sources)
+		if ! check_session; then
+			json_head
+			printf '{"items":[],"msg":"unauthorized"}\n'
+			exit 0
+		fi
+		sources_get
+		;;
+	/api/ya/status)
+		check_session || { json_head; printf '{"ok":false,"msg":"auth"}\n'; exit 0; }
+		ya_status
+		;;
+	/api/ya/list)
+		check_session || { json_head; printf '{"code":401}\n'; exit 0; }
+		ya_list
+		;;
+	/api/ya/search)
+		check_session || { json_head; printf '{"code":401}\n'; exit 0; }
+		ya_search
+		;;
+	/api/ya/link)
+		check_session || { json_head; printf '{"ok":false,"msg":"auth"}\n'; exit 0; }
+		ya_link
+		;;
+	/api/ya/match)
+		if ! check_session; then
+			json_head
+			printf '{"ok":false,"msg":"unauthorized","items":[]}
+'
+			exit 0
+		fi
+		ya_match "$(urldec "$(qparam title)")"
+		;;
+	/api/ya/share)
+		check_session || { json_head; printf '{"ok":false,"msg":"auth"}
+'; exit 0; }
+		_yb=$(post_body)
+		_yu=$(body_field "$_yb" u)
+		_ypw=$(body_field "$_yb" pwd)
+		[ -n "$_yu" ] || { json_head; printf '{"ok":false,"msg":"缺少分享链接"}
+'; exit 0; }
+		_yr=$(/usr/bin/libretvctl ya-share "$_yu" "$_ypw" 2>&1)
+		case "$_yr" in
+			ok*)
+				json_head
+				printf '{"ok":true,"mount":"%s"}
+' "$(printf '%s' "${_yr#ok }" | sed 's/["\]/ /g')"
+				;;
+			*)
+				json_head
+				printf '{"ok":false,"msg":"%s"}
+' "$(printf '%s' "${_yr#err }" | sed 's/["\]/ /g' | head -c 200)"
+				;;
+		esac
+		;;
+	/api/ya/quark-save)
+		check_session || { json_head; printf '{"ok":false,"msg":"auth"}
+'; exit 0; }
+		_qb=$(post_body)
+		_qu=$(body_field "$_qb" u)
+		_qp=$(body_field "$_qb" pwd)
+		[ -n "$_qu" ] || { json_head; printf '{"ok":false,"msg":"缺少分享链接"}
+'; exit 0; }
+		_qr=$(/usr/sbin/ya-quark-save.sh "$_qu" "$_qp" 2>&1)
+		case "$_qr" in
+			ok*)
+				json_head
+				printf '{"ok":true,"name":"%s"}
+' "$(printf '%s' "${_qr#ok }" | sed 's/["\]/ /g' | head -c 120)"
+				;;
+			*)
+				json_head
+				printf '{"ok":false,"msg":"%s"}
+' "$(printf '%s' "${_qr#err }" | sed 's/["\]/ /g' | head -c 200)"
+				;;
+		esac
+		;;
+	/api/cast/img)
+		check_session || { printf 'Status: 401
+
+'; exit 0; }
+		printf 'Content-Type: image/jpeg
+Cache-Control: public, max-age=604800
+Access-Control-Allow-Origin: *
+
+'
+		cast_img || true
+		exit 0
+		;;
+	/api/pan/search)
+		check_session || { json_head; printf '{"ok":false,"msg":"auth"}
+'; exit 0; }
+		_pw=$(urldec "$(qparam wd)")
+		[ -n "$_pw" ] || { json_head; printf '{"ok":false,"msg":"empty"}
+'; exit 0; }
+		mkdir -p $CROOT/pansearch 2>/dev/null
+		_pk=$(printf '%s' "$_pw" | md5sum | cut -d' ' -f1)
+		_pc=$CROOT/pansearch/$_pk.json
+		if [ -s "$_pc" ]; then
+			_pa=$(date -r "$_pc" +%s 2>/dev/null || echo 0)
+			_pn=$(date +%s)
+			if [ $((_pn - _pa)) -lt 600 ]; then
+				json_head
+				cat "$_pc"
+				exit 0
+			fi
+		fi
+		_po=""
+		for _pb in http://127.0.0.1:8888 https://so.252035.xyz https://pansou.252035.xyz; do
+			_try=0
+			while [ "$_try" -lt 2 ]; do
+				_po=$(curl -sL -m 20 --connect-timeout 8 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126' -G --data-urlencode "kw=$_pw" --data-urlencode "res=merge" --data-urlencode "src=all" "$_pb/api/search" 2>/dev/null)
+				case "$_po" in
+					*'"merged_by_type"'*) break ;;
+					*) _po="" ;;
+				esac
+				_try=$((_try + 1))
+			done
+			[ -n "$_po" ] && break
+		done
+		if [ -z "$_po" ]; then
+			json_head
+			printf '{"ok":false,"msg":"upstream_unreachable"}
+'
+			exit 0
+		fi
+		printf '%s' "$_po" > "$_pc"
+		ls -t "$CROOT/pansearch"/*.json 2>/dev/null | tail -n +301 | while read -r _old; do rm -f "$_old"; done
+		json_head
+		printf '%s
+' "$_po"
+		;;
+	/api/douban)
+		if ! check_session; then
+			json_head
+			printf '{"subjects":[]}\n'
+			exit 0
+		fi
+		douban_list
+		;;
+	*)
+		if check_session; then
+			if site_ready; then
+				serve_file "$path" || { printf 'Status: 404 Not Found
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store
+
+<h2>404 未找到</h2>
+'; }
+			else
+				page_msg '站点已停用' '管理员可在路由器后台「服务 &gt; LibreTV 影视站」中重新启用。'
+			fi
+		else
+			printf 'Status: 302 Found
+Location: ./
+Content-Type: text/plain
+
+Moved
+'
+		fi
+		;;
+esac

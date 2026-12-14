@@ -1,0 +1,36 @@
+{
+	"luci-app-fshare": {
+		"description": "文件服务（SMB/WebDAV/网盘备份）",
+		"read": {
+			"file": {
+				"/usr/sbin/fsharectl smb status": [ "exec" ],
+				"/usr/sbin/fsharectl webdav": [ "exec" ],
+				"/usr/sbin/fsharectl backup status": [ "exec" ],
+				"/usr/sbin/fsharectl backup croninfo": [ "exec" ],
+				"/usr/sbin/fsharectl backup log": [ "exec" ],
+				"/usr/sbin/fsharectl month status": [ "exec" ],
+				"/usr/sbin/fsharectl month croninfo": [ "exec" ],
+				"/usr/sbin/fsharectl month log": [ "exec" ],
+				"/usr/sbin/fsharectl month link *": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/sbin/fsharectl smb start": [ "exec" ],
+				"/usr/sbin/fsharectl smb stop": [ "exec" ],
+				"/usr/sbin/fsharectl smb restart": [ "exec" ],
+				"/usr/sbin/fsharectl smb boot *": [ "exec" ],
+				"/usr/sbin/fsharectl smb path *": [ "exec" ],
+				"/usr/sbin/fsharectl smb user *": [ "exec" ],
+				"/usr/sbin/fsharectl backup run *": [ "exec" ],
+				"/usr/sbin/fsharectl backup cron *": [ "exec" ],
+				"/usr/sbin/fsharectl month run *": [ "exec" ],
+				"/usr/sbin/fsharectl month cron *": [ "exec" ],
+				"/usr/sbin/fsharectl dirs": [ "exec" ],
+				"/usr/sbin/fsharectl backup src *": [ "exec" ],
+				"/usr/sbin/fsharectl backup dst *": [ "exec" ],
+				"/usr/sbin/fsharectl month pkgs *": [ "exec" ]
+			}
+		}
+	}
+}

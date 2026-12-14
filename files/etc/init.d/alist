@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+# Alist（网盘后端，小雅风格）：仅监听本机 127.0.0.1:5244，供 LibreTV 网关调用
+# 数据放 /srv/emmc/alist（emmc 数据盘），刷机不丢
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/alist
+DATADIR=/srv/emmc/alist
+
+start_service() {
+	mkdir -p "$DATADIR"
+	procd_open_instance
+	procd_set_param command "$PROG" server --data "$DATADIR"
+	procd_set_param env ALIST_LOG_LEVEL=warn
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}

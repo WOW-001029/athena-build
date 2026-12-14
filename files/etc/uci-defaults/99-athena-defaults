@@ -1,11 +1,27 @@
 #!/bin/sh
-# 首启默认值：WiFi / LAN / 加速 / FullCone
+# 首启默认值：WiFi / LAN / WAN(PPPoE) / 加速 / 全中文
 # 只在首次启动生效（uci-defaults 机制），之后用户改动不会被覆盖。
 
 # ---------- LAN ----------
 uci -q set network.lan.ipaddr='192.168.100.1'
 uci -q set network.lan.netmask='255.255.255.0'
 uci -q commit network
+
+# ---------- WAN：默认联通宽带 PPPoE（可在界面改）----------
+if uci -q get network.wan >/dev/null 2>&1; then
+	uci -q set network.wan.device='wan'
+	uci -q set network.wan.proto='pppoe'
+	uci -q set network.wan.username='057600643859'
+	uci -q set network.wan.password='643859'
+	uci -q set network.wan.ipv6='1'
+	uci -q commit network
+fi
+
+# ---------- 界面语言：强制简体中文 ----------
+if uci -q get luci.main >/dev/null 2>&1; then
+	uci -q set luci.main.lang='zh_cn'
+	uci -q commit luci
+fi
 
 # ---------- WiFi：三个射频统一 SSID ----------
 WSSID='CMCC-1304'
@@ -14,11 +30,13 @@ WKEY='15988604151'
 if uci -q show wireless >/dev/null 2>&1; then
 for dev in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
 	uci -q set wireless.$dev.country='CN'
-	uci -q set wireless.$dev.channel='auto'
 	band=$(uci -q get wireless.$dev.band)
 	if [ "$band" = "2g" ]; then
+		# 2.4G 固定 6 信道（auto 可能选到 14 信道，导致无可用速率、射频起不来）
+		uci -q set wireless.$dev.channel='6'
 		uci -q set wireless.$dev.htmode='HE20'
 	else
+		uci -q set wireless.$dev.channel='auto'
 		uci -q set wireless.$dev.htmode='HE80'
 	fi
 	uci -q set wireless.$dev.disabled='0'
@@ -31,13 +49,13 @@ for iface in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1
 	uci -q set wireless.$iface.encryption='psk2+ccmp'
 	uci -q set wireless.$iface.key="$WKEY"
 	uci -q set wireless.$iface.disabled='0'
-	# 802.11r 快速漫游
+	# 802.11r 快速漫游（注意：hostapd 不支持 bss_transition，不能写）
 	uci -q set wireless.$iface.ieee80211r='1'
 	uci -q set wireless.$iface.ft_over_ds='1'
 	uci -q set wireless.$iface.ft_psk_generate_local='1'
 	uci -q set wireless.$iface.ieee80211k='1'
 	uci -q set wireless.$iface.ieee80211v='1'
-	uci -q set wireless.$iface.bss_transition='1'
+	uci -q delete wireless.$iface.bss_transition 2>/dev/null
 done
 uci -q commit wireless
 fi

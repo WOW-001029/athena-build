@@ -63,7 +63,9 @@ jobs:
           cd openwrt
           mkdir -p files
           if [ -d "$GITHUB_WORKSPACE/files" ]; then cp -a "$GITHUB_WORKSPACE/files/." files/; fi
-          chmod +x files/etc/uci-defaults/* 2>/dev/null || true
+          chmod +x files/etc/uci-defaults/* files/etc/init.d/* 2>/dev/null || true
+          find files/usr/bin files/usr/sbin files/www/cgi-bin -type f -exec chmod +x {} + 2>/dev/null || true
+          find files -name "*.sh" -type f -exec chmod +x {} + 2>/dev/null || true
           find files -type f | head -20
 
       - name: 注入本地 package（turboacc 等）

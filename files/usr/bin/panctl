@@ -1,0 +1,56 @@
+#!/bin/sh
+# panctl — 自建 pansou 网盘搜索控制
+DATA=/srv/media/.pansou
+PLUGF=/etc/libtv/pansou-plugins
+DEFAULT_PLUGINS="tgsearchers7,quarksoo,panta,jikepan,pansearch,yunso,leso,hunhepan,gaoqing888,hdr4k,quark4k,xys,sousou"
+KNOWN="tgsearchers7 quarksoo panta jikepan pansearch yunso leso hunhepan gaoqing888 hdr4k quark4k xys sousou pansou_sousou tgsearch panhub jikepan_v2"
+
+plugins_now() {
+	if [ -f "$PLUGF" ]; then cat "$PLUGF"; else echo "$DEFAULT_PLUGINS"; fi
+}
+
+case "$1" in
+status)
+	_pid="$(pidof pansou 2>/dev/null | awk '{print $1}')"
+	[ -z "$_pid" ] && _pid="$(ps w | awk '/[p]ansou/{print $1; exit}')"
+	_run=0; [ -n "$_pid" ] && _run=1
+	_port=0
+	grep -qs ':22B8 ' /proc/net/tcp /proc/net/tcp6 && _port=1
+	_sz="$(du -sk "$DATA" 2>/dev/null | awk '{print $1}')"
+	[ -z "$_sz" ] && _sz=0
+	_n="$(plugins_now | tr ',' '\n' | grep -c '[a-z0-9]')"
+	printf '{"running":%s,"pid":"%s","listening":%s,"sizeKB":%s,"plugins":%s}\n' \
+		"$_run" "$_pid" "$_port" "$_sz" "$_n"
+	;;
+restart)
+	/etc/init.d/pansou restart >/dev/null 2>&1
+	sleep 3
+	echo "restarted"
+	;;
+clear-cache)
+	rm -rf "$DATA/cache"/* 2>/dev/null
+	rm -rf /tmp/pansou-cache/* 2>/dev/null
+	rm -rf /tmp/tvcache/pansearch/* 2>/dev/null
+	rm -rf /srv/media/.cache/pansearch/* 2>/dev/null
+	echo "cleared"
+	;;
+plugins)
+	plugins_now | tr ',' '\n' | grep '[a-z0-9]'
+	;;
+known)
+	echo "$KNOWN" | tr ' ' '\n'
+	;;
+set-plugins)
+	_csv="$(printf '%s' "$2" | tr -d ' ' | sed 's/,,*/,/g; s/^,//; s/,$//')"
+	[ -z "$_csv" ] && { echo "err empty"; exit 1; }
+	mkdir -p /etc/libtv
+	printf '%s\n' "$_csv" > "$PLUGF"
+	chmod 644 "$PLUGF"
+	/etc/init.d/pansou restart >/dev/null 2>&1
+	sleep 3
+	echo "ok $(plugins_now | tr ',' '\n' | grep -c '[a-z0-9]') plugins"
+	;;
+*)
+	echo "usage: panctl status|restart|clear-cache|plugins|known|set-plugins <csv>"
+	;;
+esac

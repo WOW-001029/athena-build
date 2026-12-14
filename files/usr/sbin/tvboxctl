@@ -1,0 +1,74 @@
+#!/bin/sh
+# tvboxctl - TVBox/影视订阅管理
+# 用法: tvboxctl list|add <name> <url>|del <name>|update [name]|status
+DB=/etc/libtv/tvboxsrc.tsv
+DIR=/etc/libtv/tvboxsrc
+WEB=/www/tvbox
+CURL=/usr/bin/curlci/curl_chrome131
+
+mkdir -p "$DIR" "$WEB" /etc/libtv
+touch "$DB"
+
+jesc() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g'; }
+
+meta() { # meta <file> <key>
+	[ -f "$DIR/$1.meta" ] || { echo ""; return; }
+	sed -n "s/^$2=//p" "$DIR/$1.meta" | head -1
+}
+
+do_list() {
+	printf '['
+	first=1
+	while IFS='	' read -r name url file; do
+		[ -z "$name" ] && continue
+		[ $first -eq 1 ] || printf ','
+		first=0
+		sites=$(meta "$file" SITES)
+		size=$(meta "$file" SIZE)
+		md5=$(meta "$file" MD5)
+		upd=$(meta "$file" UPDATED)
+		st=$(meta "$file" STATUS)
+		[ -z "$st" ] && st="未更新"
+		printf '{"name":"%s","url":"%s","file":"%s","sites":"%s","size":"%s","md5":"%s","updated":"%s","status":"%s"}' \
+			"$(echo "$name" | jesc)" "$(echo "$url" | jesc)" "$file" "$sites" "$size" "$md5" "$upd" "$(echo "$st" | jesc)"
+	done < "$DB"
+	printf ']\n'
+}
+
+do_add() {
+	name=$1; url=$2
+	[ -z "$name" ] || [ -z "$url" ] && { echo "用法: tvboxctl add <name> <url>"; exit 1; }
+	grep -q "^$name	" "$DB" && { echo "同名已存在: $name"; exit 1; }
+	case "$url" in http*) ;; *) echo "URL 必须以 http 开头"; exit 1;; esac
+	file=$(printf '%s' "$name" | tr -c 'A-Za-z0-9_-' '_')
+	printf '%s\t%s\t%s\n' "$name" "$url" "$file.json" >> "$DB"
+	echo "ok 已添加: $name"
+}
+
+do_del() {
+	name=$1
+	[ -z "$name" ] && { echo "用法: tvboxctl del <name>"; exit 1; }
+	file=$(awk -F'	' -v n="$name" '$1==n{print $3}' "$DB")
+	[ -z "$file" ] && { echo "未找到: $name"; exit 1; }
+	grep -v "^$name	" "$DB" > "$DB.tmp" && mv "$DB.tmp" "$DB"
+	rm -f "$WEB/$file" "$DIR/$file.meta"
+	echo "ok 已删除: $name"
+}
+
+do_update() {
+	only=$1
+	while IFS='	' read -r name url file; do
+		[ -z "$name" ] && continue
+		[ -n "$only" ] && [ "$only" != "$name" ] && continue
+		/usr/sbin/tvbox-fetch.sh "$name" "$url" "$file"
+	done < "$DB"
+	do_list
+}
+
+case "$1" in
+	list) do_list ;;
+	add) shift; do_add "$@" ;;
+	del) shift; do_del "$@" ;;
+	update) shift; do_update "$@" ;;
+	*) echo "用法: tvboxctl list|add <name> <url>|del <name>|update [name]"; exit 1 ;;
+esac

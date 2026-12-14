@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+# nginx-fanchm — 用 fanchm.conf 托管 tv/webdav 反代
+START=99
+USE_PROCD=1
+PROG=/usr/sbin/nginx
+CONF=/etc/nginx/fanchm.conf
+
+start_service() {
+	/usr/sbin/nginx -t -c "$CONF" >/dev/null 2>&1 || { logger -t nginx-fanchm "配置检查失败"; return 1; }
+	procd_open_instance
+	procd_set_param command "$PROG" -c "$CONF"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}

@@ -1,0 +1,18 @@
+{
+	"luci-app-tvboxsrc": {
+		"description": "Grant access to TVBox subscription manager",
+		"read": {
+			"file": {
+				"/usr/sbin/tvboxctl list": [ "exec" ],
+				"/usr/sbin/tvboxctl update *": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/sbin/tvboxctl add *": [ "exec" ],
+				"/usr/sbin/tvboxctl del *": [ "exec" ],
+				"/usr/sbin/tvboxctl update *": [ "exec" ]
+			}
+		}
+	}
+}

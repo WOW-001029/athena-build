@@ -1,0 +1,732 @@
+#!/bin/sh
+# LibreTV 影视站管理脚本（供 LuCI 界面调用）
+SITE=/srv/libtv/www
+OFFSITE=/srv/libtv/www.off
+APP=$SITE/js/app.js
+APIJS=$SITE/js/api.js
+BINDIR=/etc/libtv
+CFG=$BINDIR/config
+USERS=$BINDIR/users
+SECRET=$BINDIR/secret
+DATA=$BINDIR/data
+
+SRC_FILE=$BINDIR/sources.tsv
+
+SOURCES='zy360|360资源|https://360zy.com
+bdzy|豆瓣资源|https://api.apibdzy.com
+zui|最大资源|http://api.zuidapi.com
+lzi|量子资源|https://cj.lziapi.com
+ffzy|非凡影视|https://api.ffzyapi.com
+dytt|电影天堂|https://caiji.dyttzyapi.com'
+
+# 内置源 + 订阅导入的自定义源
+all_sources() {
+	printf '%s\n' "$SOURCES"
+	[ -s "$SRC_FILE" ] && cat "$SRC_FILE"
+}
+
+auth_enabled() {
+	AUTH_ENABLED=0
+	[ -f "$CFG" ] && . "$CFG"
+	[ "$AUTH_ENABLED" = "1" ] && echo 1 || echo 0
+}
+
+auth_user() {
+	[ -f "$USERS" ] && cut -d: -f1 "$USERS" | head -1
+}
+
+cur_source() {
+	[ -f "$APP" ] || { echo ''; return; }
+	sed -n "s/.*|| '\([a-z0-9]*\)';.*/\1/p" "$APP" | head -1
+}
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+# ---- 网盘（Alist）公共函数 ----
+YA_CONF_FILE=/etc/libtv/ya.conf
+ya_tok() {
+	[ -f "$YA_CONF_FILE" ] || return 1
+	. "$YA_CONF_FILE"
+	curl -s --max-time 6 -H 'Content-Type: application/json' \
+		-d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null \
+		| grep -o '"token":"[^"]*"' | cut -d'"' -f4
+}
+
+ya_have_token() {
+	if [ -f "$YA_CONF_FILE" ] && grep -q '^ALI_RT=' "$YA_CONF_FILE" 2>/dev/null; then
+		grep '^ALI_RT=' "$YA_CONF_FILE" | head -1 | cut -d= -f2-
+		return 0
+	fi
+	_t=$(ya_tok)
+	[ -n "$_t" ] || return 1
+	curl -s --max-time 10 -H "Authorization: $_t" "$BASE/api/admin/storage/list" 2>/dev/null \
+		| tr ',' '\n' | grep refresh_token | head -1 | cut -d'"' -f4
+}
+
+# ya_mount <分享链接> [提取码] [挂载名]  -> "ok /分享/xxx" 或 "err ..."
+ya_mount() {
+	_u=$1; _pwd=$2; _name=$3
+	[ -f "$YA_CONF_FILE" ] || { echo "err 未配置 /etc/libtv/ya.conf"; return 1; }
+	. "$YA_CONF_FILE"
+	case "$_u" in http*) ;; *) echo "err 分享链接需以 http 开头"; return 1 ;; esac
+	_tok=$(ya_tok)
+	[ -n "$_tok" ] || { echo "err 登录 Alist 失败"; return 1; }
+	_list0=$(curl -s --max-time 10 -H "Authorization: $_tok" "$BASE/api/admin/storage/list" 2>/dev/null)
+	_rt=$(ya_have_token)
+	_qc=$(grep '^QUARK_COOKIE=' "$YA_CONF_FILE" 2>/dev/null | cut -d= -f2-)
+	_bc=$(grep '^BAIDU_COOKIE=' "$YA_CONF_FILE" 2>/dev/null | cut -d= -f2-)
+	case "$_u" in
+		*alipan.com*|*aliyundrive.com*) _drv=AliyundriveShare; _need=rt ;;
+		*pan.quark.cn*)
+			_r=$(/usr/sbin/ya-quark-save.sh "$_u" "$_pwd" 2>&1)
+			case "$_r" in
+				ok*) echo "ok 已转存到「/夸克网盘」：${_r#ok }"; return 0 ;;
+				*) echo "$_r"; return 1 ;;
+			esac
+			;;
+		*pan.baidu.com*) _drv=BaiduShare; _need=cookie ;;
+		*) echo "err 暂不支持的网盘链接（支持阿里云盘/夸克/百度网盘）"; return 1 ;;
+	esac
+	case "$_need" in
+		cookie)
+			if [ "$_drv" = "Quark" ]; then _ck=$_qc; _what="夸克网盘 Cookie"; else _ck=$_bc; _what="百度网盘 Cookie"; fi
+			[ -n "$_ck" ] || { echo "err 尚未配置$_what：请先在「小雅网盘」页填入后保存"; return 1; }
+			;;
+		*)
+			[ -n "$_rt" ] || { echo "err 尚未授权网盘：请先在「小雅网盘」页完成一次扫码授权"; return 1; }
+			;;
+	esac
+	if [ -n "$_name" ]; then
+		_safe=$(printf '%s' "$_name" | sed 's#[/\\:*?"<>|]#_#g' | head -c 40)
+	else
+		_safe=$(printf '%s' "$_u" | sha256sum | cut -c1-8)
+	fi
+	[ -n "$_safe" ] || _safe=$(printf '%s' "$_u" | sha256sum | cut -c1-8)
+	_sid=$(printf '%s' "$_u" | sed 's#.*/s/##; s#[/?].*##')
+	[ -n "$_sid" ] || _sid=$_u
+	_mp="/分享/$_safe"
+	_list=$(curl -s --max-time 12 -H "Authorization: $_tok" "$BASE/api/admin/storage/list" 2>/dev/null)
+	_id=$(printf '%s' "$_list" | tr '{' '\n' | grep -F "\"mount_path\":\"$_mp\"" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+	[ -n "$_id" ] && curl -s --max-time 10 -X POST -H "Authorization: $_tok" "$BASE/api/admin/storage/delete?id=$_id" >/dev/null 2>&1
+	if [ "$_drv" = "BaiduShare" ]; then
+		_add="{\"cookie\":\"$_ck\",\"surl\":\"$_sid\",\"pwd\":\"$_pwd\"}"
+	elif [ "$_need" = "cookie" ]; then
+		_add="{\"cookie\":\"$_ck\",\"share_id\":\"$_u\",\"share_pwd\":\"$_pwd\",\"root_folder_id\":\"\"}"
+	else
+		_add="{\"refresh_token\":\"$_rt\",\"share_id\":\"$_u\",\"share_pwd\":\"$_pwd\",\"root_folder_id\":\"\"}"
+	fi
+	_body="{\"mount_path\":\"$_mp\",\"order\":0,\"driver\":\"$_drv\",\"cache_expiration\":30,\"status\":\"work\",\"addition\":$(printf '%s' "$_add" | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/'),\"remark\":\"分享导入\"}"
+	_res=$(curl -s --max-time 25 -H "Authorization: $_tok" -H 'Content-Type: application/json' -d "$_body" "$BASE/api/admin/storage/create" 2>/dev/null)
+	case "$_res" in
+		*'"code":200'*) echo "ok $_mp" ;;
+		*) echo "err $(printf '%s' "$_res" | head -c 160)" ;;
+	esac
+}
+
+case "$1" in
+ya)
+	# 网盘（Alist 后端）状态
+	YAC=/etc/libtv/ya.conf
+	if ! pidof alist >/dev/null 2>&1; then
+		echo "未运行（/etc/init.d/alist start）"
+		exit 0
+	fi
+	if [ ! -f "$YAC" ]; then
+		echo "运行中，但未配置 /etc/libtv/ya.conf"
+		exit 0
+	fi
+	. "$YAC"
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	if [ -z "$tok" ]; then
+		echo "运行中，但登录 $BASE 失败"
+		exit 0
+	fi
+	ver=$(curl -s --max-time 6 -H "Authorization: $tok" "$BASE/api/public/settings" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4)
+	ct=$(curl -s --max-time 8 -H "Authorization: $tok" "$BASE/api/admin/storage/list" 2>/dev/null 		| grep -o '"mount_path"' | wc -l)
+	echo "运行中（Alist ${ver:-?}，存储 ${ct:-0} 个）"
+	;;
+
+ya-cred)
+	# 保存网盘凭据：ya-cred quark|baidu <cookie>
+	case "$2" in
+		quark|baidu) ;;
+		*) echo "err 用法: libretvctl ya-cred quark|baidu <cookie>"; exit 1 ;;
+	esac
+	[ -n "$3" ] || { echo "err 缺少 cookie"; exit 1; }
+	# 容错：允许整段请求头（"Cookie: xxx"），去掉前缀与首尾空白/换行
+	_cv=$(printf '%s' "$3" | sed 's/^[Cc]ookie:[[:space:]]*//' | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+	[ ${#_cv} -ge 20 ] || { echo "err Cookie 太短（${#_cv} 字符），请复制完整的 Cookie 请求头"; exit 1; }
+	case "$_cv" in
+		*"="*) ;;
+		*) echo "err Cookie 里没有 key=value，可能复制错了"; exit 1 ;;
+	esac
+	set -- "$1" "$2" "$_cv"
+	# 百度：必须有 BDUSS，且用 BDUSS 真实调一次 uinfo
+	if [ "$2" = "baidu" ]; then
+		_bd=$(printf '%s' "$_cv" | grep -o 'BDUSS=[^;]*' | head -1)
+		if [ -z "$_bd" ]; then
+			echo "err Cookie 里没有 BDUSS（百度挂载必须要它）。请在 Edge 里打开 应用程序/Application → Cookie → https://pan.baidu.com → 找到 BDUSS → 复制它的“值”，单独粘贴也可以。"
+			exit 1
+		fi
+		_ui=$(curl -s --max-time 15 -H "Cookie: $_bd" -H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120' 'https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo' 2>/dev/null)
+		case "$_ui" in
+			*'"errno":-6'*|*Invalid*Bduss*)
+				echo "err BDUSS 无效或已过期（百度返回：$(printf '%s' "$_ui" | head -c 80)）"
+				exit 1 ;;
+			*'"baidu_name"'*|*'"netdisk_name"'*|*'"uk"'*)
+				_bn=$(printf '%s' "$_ui" | sed -n 's/.*"netdisk_name":"\([^"]*\)".*/\1/p')
+				echo "ok Cookie 有效（百度账号：${_bn:-已登录}）" ;;
+			*)
+				echo "warn 无法确认（百度返回：$(printf '%s' "$_ui" | head -c 80)），已保存但仍可能失败" ;;
+		esac
+	fi
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 缺少 $YAC"; exit 1; }
+	if [ "$2" = "quark" ]; then K=QUARK_COOKIE; else K=BAIDU_COOKIE; fi
+	grep -v "^$K=" "$YAC" > "$YAC.new" 2>/dev/null || : > "$YAC.new"
+	printf '%s=%s
+' "$K" "$3" >> "$YAC.new"
+	mv "$YAC.new" "$YAC"
+	chmod 600 "$YAC"
+	echo "ok 已保存（$K）"
+	;;
+ya-user)
+	# 输出当前网盘管理账号名
+	if [ -f /etc/libtv/ya.conf ]; then
+		. /etc/libtv/ya.conf
+		printf '%s
+' "$USER"
+	else
+		printf '
+'
+	fi
+	;;
+
+ya-ali-bind)
+	# 把已保存的阿里云盘令牌绑成网盘根目录挂载（/阿里云盘）
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置 /etc/libtv/ya.conf"; exit 1; }
+	. "$YAC"
+	RT=$(grep '^ALI_RT=' "$YAC" | cut -d= -f2-)
+	[ -n "$RT" ] || { echo "err 还没有保存阿里云盘令牌（先粘贴 refresh_token 保存）"; exit 1; }
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 网盘账号登录失败"; exit 1; }
+	MP=/阿里云盘
+	old=$(curl -s --max-time 10 -H "Authorization: $tok" "$BASE/api/admin/storage/list" 2>/dev/null | tr '{' '\n' | grep -F "\"mount_path\":\"$MP\"" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+	[ -n "$old" ] && curl -s --max-time 10 -X POST -H "Authorization: $tok" "$BASE/api/admin/storage/delete?id=$old" >/dev/null 2>&1
+	_add="{\"refresh_token\":\"$RT\",\"root_folder_id\":\"root\",\"drive_type\":\"resource\"}"
+	_body="{\"mount_path\":\"$MP\",\"order\":0,\"driver\":\"Aliyundrive\",\"cache_expiration\":30,\"status\":\"work\",\"addition\":$(printf '%s' "$_add" | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/'),\"remark\":\"令牌授权\"}"
+	_res=$(curl -s --max-time 30 -H "Authorization: $tok" -H 'Content-Type: application/json' -d "$_body" "$BASE/api/admin/storage/create" 2>/dev/null)
+	case "$_res" in
+		*'"code":200'*) echo "ok 已挂载 $MP（驱动 Aliyundrive，可用“小雅网盘”页浏览）" ;;
+		*) echo "err $(printf '%s' "$_res" | head -c 200)" ;;
+	esac
+	;;
+
+ya-ali-test)
+	# 真实验证阿里云盘令牌：用不存在的 share_id 建临时存储，看阿里云返回的是“分享不存在”还是“令牌无效”
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置 /etc/libtv/ya.conf"; exit 1; }
+	. "$YAC"
+	RT=$(grep '^ALI_RT=' "$YAC" | cut -d= -f2-)
+	[ -n "$RT" ] || { echo "err 未保存阿里云盘令牌"; exit 1; }
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 网盘账号登录失败"; exit 1; }
+	mkprobe() {
+		_rt=$1
+		_add="{\"refresh_token\":\"$_rt\",\"share_id\":\"deadbeefdeadbeefdeadbeefdeadbeef\",\"share_pwd\":\"\",\"root_folder_id\":\"\"}"
+		_body="{\"mount_path\":\"/_probe\",\"order\":0,\"driver\":\"AliyundriveShare\",\"cache_expiration\":30,\"status\":\"work\",\"addition\":$(printf '%s' "$_add" | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/'),\"remark\":\"token test\"}"
+		curl -s --max-time 25 -H "Authorization: $tok" -H 'Content-Type: application/json' -d "$_body" "$BASE/api/admin/storage/create" 2>/dev/null
+	}
+	_delprobe() {
+		_pid=$(curl -s --max-time 10 -H "Authorization: $tok" "$BASE/api/admin/storage/list" 2>/dev/null | tr '{' '\n' | grep -F '"/_probe"' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+		[ -n "$_pid" ] && curl -s --max-time 10 -X POST -H "Authorization: $tok" "$BASE/api/admin/storage/delete?id=$_pid" >/dev/null 2>&1
+	}
+	res=$(mkprobe "$RT")
+	msg=$(printf '%s' "$res" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
+	_delprobe
+	case "$msg" in
+		*cannot\ be\ found*|*share_link*|*share_id*|*'"code":200'*)
+			# 能走到“分享不存在”说明鉴权已通过；但也可能是 alist 侧参数错，进一步区分
+			case "$msg" in
+				*cannot\ be\ found*|*'"code":200'*) echo "ok 令牌有效（已通过阿里云鉴权，仅测试用分享不存在）" ;;
+				*) echo "warn aliyun 返回：$msg" ;;
+			esac
+			;;
+		*token*|*invalid_grant*|*login*|*unauthor*|*expired*)
+			echo "bad 令牌无效或已过期：$msg"
+			;;
+		'')
+			echo "warn 无返回（阿里云接口超时？）"
+			;;
+		*)
+			echo "warn aliyun 返回：$msg"
+			;;
+	esac
+	;;
+
+ya-check)
+	# 检测每个网盘存储是否真能用：OK|挂载点|驱动|说明 / BAD|挂载点|驱动|原因 / ALI|令牌|saved|none
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置"; exit 1; }
+	. "$YAC"
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 登录失败"; exit 1; }
+	curl -s --max-time 10 -H "Authorization: $tok" "$BASE/api/admin/storage/list" 2>/dev/null | tr '{' '\n' | while read -r line; do
+		case "$line" in *mount_path*) ;; *) continue ;; esac
+		mp=$(printf '%s' "$line" | sed -n 's/.*"mount_path":"\([^"]*\)".*/\1/p')
+		dv=$(printf '%s' "$line" | sed -n 's/.*"driver":"\([^"]*\)".*/\1/p')
+		st=$(printf '%s' "$line" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+		[ -n "$mp" ] || continue
+		if [ "$st" != "work" ]; then
+			# Alist 的 status 是最近一次操作的缓存结果，未必代表现在不可用：实际读一次目录再判定
+			body0="{\"path\":\"$mp\",\"password\":\"\",\"page\":1,\"per_page\":1,\"refresh\":false}"
+			r0=$(curl -s --max-time 14 -H "Authorization: $tok" -H 'Content-Type: application/json' -d "$body0" "$BASE/api/fs/list" 2>/dev/null)
+			case "$r0" in
+				*'"code":200'*) echo "OK|$mp|$dv|状态曾异常，已自动恢复" ; continue ;;
+				*)
+					m0=$(printf '%s' "$r0" | sed -n 's/.*"message":"\([^"]*\)".*//p')
+					echo "BAD|$mp|$dv|${m0:-存储未就绪（status=$st）}"
+					continue ;;
+			esac
+		fi
+		body="{\"path\":\"$mp\",\"password\":\"\",\"page\":1,\"per_page\":1,\"refresh\":false}"
+		r=$(curl -s --max-time 14 -H "Authorization: $tok" -H 'Content-Type: application/json' -d "$body" "$BASE/api/fs/list" 2>/dev/null)
+		case "$r" in
+			*'"code":200'*) echo "OK|$mp|$dv|" ;;
+			*)
+				m=$(printf '%s' "$r" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
+				echo "BAD|$mp|$dv|${m:-无响应/超时}"
+				;;
+		esac
+	done
+	if [ -n "$(grep '^ALI_RT=' "$YAC" | cut -d= -f2-)" ]; then
+		echo "ALI|令牌|saved|已保存阿里云盘 refresh_token"
+	else
+		echo "ALI|令牌|none|未保存"
+	fi
+	;;
+
+ya-storage)
+	# 列出网盘存储：mount_path|driver|status|id
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置"; exit 1; }
+	. "$YAC"
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 登录失败"; exit 1; }
+	curl -s --max-time 10 -H "Authorization: $tok" "$BASE/api/admin/storage/list" 2>/dev/null 		| tr '{' '
+' 		| while read -r line; do
+			case "$line" in *mount_path*) ;; *) continue ;; esac
+			id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+			mp=$(printf '%s' "$line" | sed -n 's/.*"mount_path":"\([^"]*\)".*/\1/p')
+			dv=$(printf '%s' "$line" | sed -n 's/.*"driver":"\([^"]*\)".*/\1/p')
+			st=$(printf '%s' "$line" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+			printf '%s|%s|%s|%s
+' "$mp" "$dv" "$st" "$id"
+		done
+	;;
+
+ya-pan-index)
+	# 网盘资源索引：ya-pan-index [refresh]
+	IDXF=/srv/media/.ya/panidx.tsv
+	if [ "$2" = "refresh" ]; then
+		/usr/sbin/ya-panidx-update.sh >/tmp/ya-panidx.log 2>&1 &
+		echo "ok 已在后台刷新索引（约 1-2 分钟，完成后重新打开本页）"
+		exit 0
+	fi
+	if [ ! -f "$IDXF" ]; then echo "empty|0|"; exit 0; fi
+	printf '%s|%s|%s
+' "ok" "$(wc -l < "$IDXF" | tr -d ' ')" "$(date -r "$IDXF" '+%Y-%m-%d %H:%M')"
+	;;
+
+ya-pan-search)
+	# 搜索网盘资源索引：ya-pan-search <关键词> [条数]
+	WD=$2; LIM=${3:-30}
+	IDXF=/srv/media/.ya/panidx.tsv
+	[ -f "$IDXF" ] || { echo "err 索引不存在，请先在页面上点「更新索引」"; exit 1; }
+	[ -n "$WD" ] || { echo "err 缺少关键词"; exit 1; }
+	grep -i -- "$WD" "$IDXF" | head -n "$LIM"
+	;;
+
+ya-share)
+	# 添加网盘分享：ya-share <分享链接> [提取码] [挂载名]
+	U=$2
+	[ -n "$U" ] || { echo "err 缺少分享链接"; exit 1; }
+	ya_mount "$U" "$3" "$4"
+	;;
+
+ya-share-batch)
+	# 批量导入分享合集：ya-share-batch <文件>  （每行：链接[ 提取码][ 标题]  或  标题<TAB>链接<TAB>提取码）
+	F=$2
+	[ -n "$F" ] && [ -f "$F" ] || { echo "err 文件不存在：$F"; exit 1; }
+	OK=0; FAIL=0; SKIP=0; OUT=''
+	while IFS= read -r line; do
+		line=$(printf '%s' "$line" | tr -d '\r')
+		[ -z "$line" ] && continue
+		case "$line" in \#*) continue ;; esac
+		name=''; url=''; pwd=''
+		case "$line" in
+			*"$(printf '\t')"*)
+				name=$(printf '%s' "$line" | cut -f1)
+				url=$(printf '%s' "$line" | cut -f2)
+				pwd=$(printf '%s' "$line" | cut -f3)
+				;;
+			*)
+				url=$(printf '%s' "$line" | awk '{print $1}')
+				pwd=$(printf '%s' "$line" | awk '{print $2}')
+				;;
+		esac
+		case "$url" in
+			http*) ;;
+			*) SKIP=$((SKIP+1)); continue ;;
+		esac
+		r=$(ya_mount "$url" "$pwd" "$name")
+		case "$r" in
+			ok*) OK=$((OK+1)); OUT="$OUT
+$r" ;;
+			*) FAIL=$((FAIL+1)); OUT="$OUT
+$r" ;;
+		esac
+	done < "$F"
+	printf '已导入 %d 个，失败 %d 个，跳过 %d 行\n' "$OK" "$FAIL" "$SKIP"
+	[ -n "$OUT" ] && printf '%s\n' "$OUT" | tail -n 12
+	[ "$OK" -gt 0 ]
+	;;
+
+ya-ali-token)
+	# 保存阿里云盘令牌（用于挂载分享）：ya-ali-token <refresh_token|整段token JSON>
+	RT=$2
+	[ -n "$RT" ] || { echo "err 缺少 refresh_token"; exit 1; }
+	case "$RT" in
+		*'{'*)
+			RT=$(printf '%s' "$RT" | tr ',' '\n' | grep refresh_token | head -1 | cut -d: -f2- | tr -d '" }')
+			;;
+	esac
+	RT=$(printf '%s' "$RT" | tr -d ' \t\r\n"')
+	[ -n "$RT" ] || { echo "err 未能从内容里提取 refresh_token"; exit 1; }
+	case "$RT" in
+		*[!A-Za-z0-9._-]*) echo "err 令牌里有非法字符（只需 refresh_token 的值本身）"; exit 1 ;;
+	esac
+	[ ${#RT} -ge 16 ] || { echo "err 令牌太短（应是一长串，不是 32 位访问令牌）"; exit 1; }
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置 /etc/libtv/ya.conf"; exit 1; }
+	if grep -q '^ALI_RT=' "$YAC"; then grep -v '^ALI_RT=' "$YAC" > "$YAC.n"; else cp "$YAC" "$YAC.n"; fi
+	printf 'ALI_RT=%s\n' "$RT" >> "$YAC.n"
+	mv "$YAC.n" "$YAC"
+	chmod 600 "$YAC"
+	echo "ok 已保存阿里云盘令牌（${#RT} 位），之后粘贴阿里云盘分享链接即可挂载"
+	;;
+
+ya-storage-del)
+	# 删除网盘存储：ya-storage-del <id>
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置"; exit 1; }
+	ID=$2
+	case "$ID" in ''|*[!0-9]*) echo "err 需要数字 id"; exit 1 ;; esac
+	. "$YAC"
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 登录失败"; exit 1; }
+	res=$(curl -s --max-time 15 -X POST -H "Authorization: $tok" "$BASE/api/admin/storage/delete?id=$ID" 2>/dev/null)
+	case "$res" in
+		*'"code":200'*) echo "ok 已删除 #$ID" ;;
+		*) echo "err $(printf '%s' "$res" | head -c 160)" ;;
+	esac
+	;;
+
+ya-auth)
+	# 修改网盘（Alist）管理账号：ya-auth <用户名> [新密码]
+	YAC=/etc/libtv/ya.conf
+	[ -f "$YAC" ] || { echo "err 未配置 /etc/libtv/ya.conf"; exit 1; }
+	. "$YAC"
+	NU=$2
+	NP=$3
+	if [ -z "$NU" ]; then echo "err 缺少用户名"; exit 1; fi
+	case "$NU" in
+		*[!A-Za-z0-9_.@-]*) echo "err 用户名只能包含字母、数字和 . _ - @"; exit 1 ;;
+	esac
+	if [ ${#NU} -gt 32 ]; then echo "err 用户名不能超过 32 个字符"; exit 1; fi
+	if [ -n "$NP" ] && [ ${#NP} -lt 4 ]; then echo "err 密码至少 4 位"; exit 1; fi
+	tok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" 2>/dev/null | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$tok" ] || { echo "err 当前网盘账号登录失败（检查 /etc/libtv/ya.conf）"; exit 1; }
+	id=$(curl -s --max-time 8 -H "Authorization: $tok" "$BASE/api/admin/user/list?page=1&per_page=100" 2>/dev/null \
+		| tr '{' '\n' | grep -F "\"username\":\"$USER\"" | head -1 | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+	[ -n "$id" ] || { echo "err 找不到当前账号记录"; exit 1; }
+	body="{\"id\":$id,\"username\":\"$(json_escape "$NU")\",\"password\":\"$(json_escape "$NP")\",\"base_path\":\"/\",\"role\":[2],\"permission\":65535,\"disabled\":false}"
+	res=$(curl -s --max-time 12 -H "Authorization: $tok" -H 'Content-Type: application/json' -d "$body" "$BASE/api/admin/user/update" 2>/dev/null)
+	case "$res" in
+		*'"code":200'*) ;;
+		*) echo "err 修改失败：$(printf '%s' "$res" | head -c 160)"; exit 1 ;;
+	esac
+	{
+		echo "BASE=$BASE"
+		echo "USER=$NU"
+		if [ -n "$NP" ]; then echo "PASS=$NP"; else grep '^PASS=' "$YAC"; fi
+	} > "$YAC.tmp" && mv "$YAC.tmp" "$YAC"
+	chmod 600 "$YAC"
+	rm -f /tmp/yatoken
+	if [ -n "$NP" ]; then
+		ok=$(curl -s --max-time 6 -H 'Content-Type: application/json' -d "{\"username\":\"$NU\",\"password\":\"$NP\"}" "$BASE/api/auth/login" 2>/dev/null | grep -c '"token"')
+		if [ "${ok:-0}" -ge 1 ]; then echo "ok 已保存（网盘账号 $NU）"; else echo "warn 已提交，但用新账号验证登录未成功"; fi
+	else
+		echo "ok 已保存（网盘账号 $NU，密码未改动）"
+	fi
+	;;
+
+status)
+	en=false
+	[ -d "$SITE" ] && en=true
+	src=$(cur_source)
+	name=$(all_sources | awk -F'|' -v s="$src" '$1 == s { print $2 }')
+	files=0
+	size='-'
+	upd='-'
+	if [ -d "$SITE" ]; then
+		files=$(find "$SITE" -type f 2>/dev/null | wc -l)
+		size=$(du -sh "$SITE" 2>/dev/null | awk '{ print $1 }')
+		[ -f "$SITE/index.html" ] && upd=$(date -r "$SITE/index.html" '+%Y-%m-%d %H:%M' 2>/dev/null)
+	fi
+	printf '{"enabled":%s,"source":"%s","sourceName":"%s","files":%s,"size":"%s","updated":"%s","auth":%s,"authUser":"%s"}\n' \
+		"$en" "$(json_escape "$src")" "$(json_escape "$name")" "${files:-0}" "$(json_escape "$size")" \
+		"$(json_escape "$upd")" "$([ "$(auth_enabled)" = "1" ] && echo true || echo false)" "$(json_escape "$(auth_user)")"
+	;;
+list)
+	printf '['
+	first=1
+	all_sources | while IFS='|' read -r id name api; do
+		[ -n "$id" ] || continue
+		[ $first -eq 1 ] || printf ','
+		first=0
+		printf '{"id":"%s","name":"%s","api":"%s"}' "$id" "$name" "$api"
+	done
+	printf ']\n'
+	;;
+test)
+	printf '['
+	first=1
+	all_sources | while IFS='|' read -r id name api; do
+		[ -n "$id" ] || continue
+		tmp=/tmp/libretv-$id.$$
+		code=$(curl -s --max-time 8 -o "$tmp" -w '%{http_code}' -A 'Mozilla/5.0' \
+			"$api/api.php/provide/vod/?ac=videolist&wd=%E6%B5%8B%E8%AF%95" 2>/dev/null)
+		ok=false
+		msg='HTTP '$code
+		if [ "$code" = '200' ] && grep -q '"list"' "$tmp" 2>/dev/null; then
+			ok=true
+			msg='正常'
+		else
+			# 协议回退：https 不通时试 http（反之亦然）
+			case "$api" in
+				https://*) alt="http://${api#https://}" ;;
+				http://*) alt="https://${api#http://}" ;;
+				*) alt='' ;;
+			esac
+			if [ -n "$alt" ]; then
+				code2=$(curl -s --max-time 8 -o "$tmp" -w '%{http_code}' -A 'Mozilla/5.0' \
+					"$alt/api.php/provide/vod/?ac=videolist&wd=%E6%B5%8B%E8%AF%95" 2>/dev/null)
+				if [ "$code2" = '200' ] && grep -q '"list"' "$tmp" 2>/dev/null; then
+					ok=true
+					msg='正常'
+				else
+					msg='HTTP '$code'/'$code2
+				fi
+			fi
+		fi
+		rm -f "$tmp"
+		[ $first -eq 1 ] || printf ','
+		first=0
+		printf '{"id":"%s","name":"%s","ok":%s,"msg":"%s"}' "$id" "$(json_escape "$name")" "$ok" "$(json_escape "$msg")"
+	done
+	printf ']\n'
+	;;
+enable)
+	[ -d "$OFFSITE" ] && [ ! -d "$SITE" ] && mv "$OFFSITE" "$SITE"
+	echo 'ok'
+	;;
+disable)
+	[ -d "$SITE" ] && mv "$SITE" "$OFFSITE"
+	echo 'ok'
+	;;
+set)
+	id=$2
+	all_sources | grep -q "^$id|" || { echo 'invalid source'; exit 1; }
+	[ -f "$APP" ] && sed -i "s/\(currentApiSource = localStorage.getItem('currentApiSource') || \)'[a-z0-9]*';/\1'$id';/" "$APP"
+	[ -f "$APIJS" ] && sed -i "s/\(url.searchParams.get('source') || \)'[a-z0-9]*';/\1'$id';/" "$APIJS"
+	echo 'ok'
+	;;
+auth)
+	mkdir -p "$BINDIR"
+	[ -s "$SECRET" ] || head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1 > "$SECRET"
+	[ -f "$CFG" ] || echo 'AUTH_ENABLED=1' > "$CFG"
+	case "$2" in
+	status)
+		printf '{"enabled":%s,"user":"%s"}\n' \
+			"$([ "$(auth_enabled)" = "1" ] && echo true || echo false)" "$(json_escape "$(auth_user)")"
+		;;
+	enable)
+		sed -i 's/^AUTH_ENABLED=.*/AUTH_ENABLED=1/' "$CFG"
+		grep -q '^AUTH_ENABLED=' "$CFG" || echo 'AUTH_ENABLED=1' >> "$CFG"
+		echo 'ok'
+		;;
+	disable)
+		sed -i 's/^AUTH_ENABLED=.*/AUTH_ENABLED=0/' "$CFG"
+		grep -q '^AUTH_ENABLED=' "$CFG" || echo 'AUTH_ENABLED=0' >> "$CFG"
+		echo 'ok'
+		;;
+	set|pass)
+		nu=$3
+		np=$4
+		case "$nu" in ''|*[!A-Za-z0-9_.-]*) echo 'invalid username'; exit 1 ;; esac
+		[ ${#np} -ge 4 ] || { echo 'password too short'; exit 1; }
+		grep -q "^$nu:" "$USERS" 2>/dev/null || { echo 'user not found'; exit 1; }
+		salt=$(head -c 16 /dev/urandom | sha256sum | cut -c1-16)
+		hash=$(printf '%s' "$salt:$np" | sha256sum | cut -d' ' -f1)
+		awk -F: -v u="$nu" -v l="$nu:$salt:$hash" 'BEGIN{FS=OFS=":"} $1==u{print l; next} {print}' "$USERS" > "$USERS.tmp.$$"
+		mv "$USERS.tmp.$$" "$USERS"
+		chmod 600 "$USERS"
+		# 轮换会话密钥：改密码后旧 cookie 全部失效
+		head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1 > "$SECRET"
+		chmod 600 "$SECRET"
+		echo 'ok'
+		;;
+	add)
+		nu=$3
+		np=$4
+		case "$nu" in ''|*[!A-Za-z0-9_.-]*) echo 'invalid username'; exit 1 ;; esac
+		[ ${#nu} -le 24 ] || { echo 'username too long'; echo 1 >/dev/null; exit 1; }
+		[ ${#np} -ge 4 ] || { echo 'password too short'; exit 1; }
+		grep -q "^$nu:" "$USERS" 2>/dev/null && { echo 'user exists'; exit 1; }
+		salt=$(head -c 16 /dev/urandom | sha256sum | cut -c1-16)
+		hash=$(printf '%s' "$salt:$np" | sha256sum | cut -d' ' -f1)
+		printf '%s:%s:%s\n' "$nu" "$salt" "$hash" >> "$USERS"
+		chmod 600 "$USERS"
+		mkdir -p "$DATA/$nu" && chmod 700 "$DATA/$nu"
+		echo 'ok'
+		;;
+	del|rm)
+		nu=$3
+		case "$nu" in ''|*[!A-Za-z0-9_.-]*) echo 'invalid username'; exit 1 ;; esac
+		grep -q "^$nu:" "$USERS" 2>/dev/null || { echo 'user not found'; exit 1; }
+		[ "$(grep -c . "$USERS" 2>/dev/null)" -gt 1 ] || { echo 'last user cannot be removed'; exit 1; }
+		grep -v "^$nu:" "$USERS" > "$USERS.tmp.$$" && mv "$USERS.tmp.$$" "$USERS"
+		chmod 600 "$USERS"
+		rm -rf "$DATA/$nu"
+		head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1 > "$SECRET"
+		chmod 600 "$SECRET"
+		echo 'ok'
+		;;
+	list)
+		printf '['
+		first=1
+		while IFS=: read -r fu fs fh; do
+			[ -n "$fu" ] || continue
+			[ $first -eq 1 ] || printf ','
+			first=0
+			cnt=0
+			[ -f "$DATA/$fu/history.tsv" ] && cnt=$(grep -c . "$DATA/$fu/history.tsv" 2>/dev/null)
+			printf '{"user":"%s","records":%s}' "$(json_escape "$fu")" "${cnt:-0}"
+		done < "$USERS"
+		printf ']\n'
+		;;
+	*)
+		echo 'usage: libretvctl auth status|list|add|del|pass|enable|disable'
+		exit 1
+		;;
+	esac
+	;;
+src)
+	mkdir -p "$BINDIR"
+	case "$2" in
+	list)
+		printf '['
+		first=1
+		if [ -s "$SRC_FILE" ]; then
+			while IFS='|' read -r id name api; do
+				[ -n "$id" ] || continue
+				[ $first -eq 1 ] || printf ','
+				first=0
+				printf '{"id":"%s","name":"%s","api":"%s"}' "$(json_escape "$id")" "$(json_escape "$name")" "$(json_escape "$api")"
+			done < "$SRC_FILE"
+		fi
+		printf ']\n'
+		;;
+	add)
+		name=$3
+		api=$4
+		case "$api" in http://*|https://*) ;; *) echo 'invalid url'; exit 1 ;; esac
+		case "$name" in '') name=$(printf '%s' "$api" | sed 's#^https://##; s#^http://##; s#/.*##') ;; esac
+		name=$(printf '%s' "$name" | tr '\t\r\n' '   ' | cut -c1-24)
+		api=$(printf '%s' "$api" | tr '\t\r\n' '   ' | cut -c1-200)
+		api=$(printf '%s' "$api" | sed 's#/*$##')
+		# 订阅里给的是完整采集接口（…/api.php/provide/vod/），站点只需要站点根
+		case "$api" in *api.php*) api=$(printf '%s' "$api" | sed 's#/api\.php.*$##; s#/*$##') ;; esac
+		case "$api" in http://*|https://*) ;; *) echo 'invalid url'; exit 1 ;; esac
+		if all_sources | awk -F'|' -v a="$api" '$3 == a { f=1 } END { exit(f ? 0 : 1) }'; then
+			id=$(all_sources | awk -F'|' -v a="$api" '$3 == a { print $1 }' | head -1)
+			echo "dup $id"
+			exit 0
+		fi
+		cnt=0
+		[ -s "$SRC_FILE" ] && cnt=$(grep -c . "$SRC_FILE")
+		[ "${cnt:-0}" -ge 12 ] && { echo 'too many sources (max 12)'; exit 1; }
+		n=1
+		while all_sources | awk -F'|' -v i="c$n" '$1 == i { f=1 } END { exit(f ? 0 : 1) }'; do
+			n=$((n + 1))
+			[ $n -gt 20 ] && break
+		done
+		id="c$n"
+		printf '%s|%s|%s\n' "$id" "$name" "$api" >> "$SRC_FILE"
+		echo "ok $id"
+		;;
+	del|rm)
+		id=$3
+		case "$id" in ''|*[!A-Za-z0-9_-]*) echo 'invalid id'; exit 1 ;; esac
+		case "$id" in c*) ;; *) echo 'only custom sources can be removed'; exit 1 ;; esac
+		[ -s "$SRC_FILE" ] && grep -q "^$id|" "$SRC_FILE" || { echo 'not found'; exit 1; }
+		grep -v "^$id|" "$SRC_FILE" > "$SRC_FILE.tmp.$$"
+		mv "$SRC_FILE.tmp.$$" "$SRC_FILE"
+		echo 'ok'
+		;;
+	import)
+		# src import <订阅地址>：服务端抓取订阅内容并提取其中所有 CMS 采集接口
+		u=$3
+		case "$u" in http://*|https://*) ;; *) echo 'invalid url'; exit 1 ;; esac
+		tmp=/tmp/libretv-sub.$$
+		curl -sL --max-time 25 -A 'Mozilla/5.0' "$u" -o "$tmp" 2>/dev/null
+		if [ ! -s "$tmp" ] || ! grep -q '{' "$tmp" 2>/dev/null; then
+			# 直连失败（域名被阻断等）→ 退回公共 CORS 代理，最多重试 3 次
+			enc=$(printf '%s' "$u" | sed 's|%|%25|g; s|:|%3A|g; s|/|%2F|g; s|?|%3F|g; s|\&|%26|g; s|=|%3D|g; s|#|%23|g')
+			i=0
+			while [ "$i" -lt 3 ]; do
+				i=$((i + 1))
+				curl -sL --max-time 30 -A 'Mozilla/5.0' "https://api.allorigins.win/raw?url=$enc" -o "$tmp" 2>/dev/null
+				grep -q '{' "$tmp" 2>/dev/null && break
+				sleep 2
+			done
+		fi
+		if [ ! -s "$tmp" ] || ! grep -q '{' "$tmp" 2>/dev/null; then rm -f "$tmp"; echo 'fetch failed'; exit 1; fi
+		fetched=0
+		added=0
+		for api in $(grep -o 'https\?://[^"'"'"'<>,) ]*api\.php[^"'"'"'<>,) ]*' "$tmp" | head -30); do
+			nm=$(printf '%s' "$api" | sed 's#^https://##; s#^http://##; s#/.*##')
+			out=$("$0" src add "$nm" "$api" 2>/dev/null)
+			fetched=$((fetched + 1))
+			case "$out" in ok*) added=$((added + 1)) ;; esac
+		done
+		spider=$(grep -c '"type": *3' "$tmp" 2>/dev/null)
+		[ -n "$spider" ] || spider=0
+		rm -f "$tmp"
+		printf '{"fetched":%d,"added":%d,"spider":%d}\n' "$fetched" "$added" "$spider"
+		;;
+	*)
+		echo 'usage: libretvctl src list|add <name> <api>|del <id>|import <url>'
+		exit 1
+		;;
+	esac
+	;;
+*)
+	echo 'usage: libretvctl status|list|test|enable|disable|set <id>|auth ...|src ...'
+	exit 1
+	;;
+esac
