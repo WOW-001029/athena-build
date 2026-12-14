@@ -1,32 +1,36 @@
 #!/bin/sh
 # /etc/uci-defaults/99-athena-storage
-# 首次启动：按实际硬件分区挂载，并把「日志 + 可丢弃缓存」集中到 U 盘，减少 eMMC 写入
-# 硬件约定（京东云雅典娜 RE-CS-02）：
-#   /dev/mmcblk0p18  2GiB  squashfs rootfs + f2fs overlay（系统，勿动）
-#   /dev/mmcblk0p19  80GiB ext4  → /srv/emmc   （持久、少写：数据库/配置/docker 镜像）
-#   /dev/sda1        U 盘         → /srv/media  （日志 + 缓存，可丢）
+# 首次启动：按实际硬件分区挂载（不依赖 blkid；用 ext4 魔数探测），并集中日志/缓存到 U 盘
 set -u
 EMMC_DEV=/dev/mmcblk0p19
 EMMC_LABEL=emmc-data
+
+is_ext4() {
+    [ -b "$1" ] || return 1
+    hexdump -s 1080 -n 2 -e '2/1 "%02x"' "$1" 2>/dev/null | grep -qi '53ef'
+}
+is_vfat() {
+    [ -b "$1" ] || return 1
+    hexdump -s 82 -n 3 -e '3/1 "%c"' "$1" 2>/dev/null | grep -q 'FAT'
+}
 
 mkdir -p /srv/emmc /srv/media
 
 # ---------- 1. eMMC p19 -> /srv/emmc ----------
 if [ -b "$EMMC_DEV" ]; then
     if ! mountpoint -q /srv/emmc; then
-        if [ "$(blkid -o value -s TYPE "$EMMC_DEV" 2>/dev/null)" != "ext4" ]; then
+        if ! is_ext4 "$EMMC_DEV"; then
             mkfs.ext4 -q -L "$EMMC_LABEL" -m 1 "$EMMC_DEV"
         fi
         mount -t ext4 "$EMMC_DEV" /srv/emmc
     fi
-    UUID_EMMC=$(blkid -o value -s UUID "$EMMC_DEV" 2>/dev/null)
-    if [ -n "$UUID_EMMC" ] && ! grep -q emmcdata /etc/config/fstab 2>/dev/null; then
+    if ! grep -q emmcdata /etc/config/fstab 2>/dev/null; then
         {
             echo "config mount 'emmcdata'"
             echo "	option target '/srv/emmc'"
-            echo "	option uuid '$UUID_EMMC'"
+            echo "	option device '$EMMC_DEV'"
             echo "	option fstype 'ext4'"
-            echo "	option options 'noatime'"
+            echo "	option options 'noatime,commit=30'"
             echo "	option enabled '1'"
         } >> /etc/config/fstab
     fi
@@ -35,38 +39,34 @@ fi
 # ---------- 2. U 盘 -> /srv/media ----------
 USBDISK=$(ls -1 /dev/sd?1 2>/dev/null | head -1)
 if [ -n "${USBDISK:-}" ] && ! mountpoint -q /srv/media; then
-    FS=$(blkid -o value -s TYPE "$USBDISK" 2>/dev/null)
+    if is_ext4 "$USBDISK"; then FS=ext4
+    elif is_vfat "$USBDISK"; then FS=vfat
+    else FS=$(cat /proc/filesystems | awk '/ntfs/{print "ntfs"}'); FS=${FS:-vfat}
+    fi
     case "$FS" in
-        vfat|fat|msdos) mount -t vfat -o rw,utf8,noatime,umask=000 "$USBDISK" /srv/media ;;
+        vfat) mount -t vfat -o rw,utf8,noatime,umask=000 "$USBDISK" /srv/media ;;
         ext4|ext3|ext2|xfs) mount -o rw,noatime "$USBDISK" /srv/media ;;
         ntfs) mount -t ntfs3 -o rw,noatime "$USBDISK" /srv/media ;;
         *) mount "$USBDISK" /srv/media 2>/dev/null ;;
     esac
-    UUID_USB=$(blkid -o value -s UUID "$USBDISK" 2>/dev/null)
-    if [ -n "$UUID_USB" ] && ! grep -q srvmedia /etc/config/fstab 2>/dev/null; then
+    if ! grep -q srvmedia /etc/config/fstab 2>/dev/null; then
         {
             echo "config mount 'srvmedia'"
             echo "	option target '/srv/media'"
-            echo "	option uuid '$UUID_USB'"
-            echo "	option fstype '${FS:-vfat}'"
+            echo "	option device '$USBDISK'"
+            echo "	option fstype '$FS'"
             echo "	option options 'rw,utf8,noatime'"
             echo "	option enabled '1'"
         } >> /etc/config/fstab
     fi
 fi
 
-# ---------- 3. 目录结构（U 盘不在时日志回落内存盘）----------
-if mountpoint -q /srv/media; then
-    LOGD=/srv/media/logs
-else
-    LOGD=/tmp/logs
-fi
+# ---------- 3. 目录结构 ----------
+if mountpoint -q /srv/media; then LOGD=/srv/media/logs; else LOGD=/tmp/logs; fi
 DOCK=/srv/emmc/docker
-mkdir -p "$LOGD/nginx" "$LOGD/docker" "$DOCK" \
-         /srv/emmc/alist /srv/emmc/pansou /srv/emmc/backup \
-         /srv/media/.cache 2>/dev/null
+mkdir -p "$LOGD/nginx" "$LOGD/docker" "$DOCK" /srv/emmc/alist /srv/emmc/pansou /srv/emmc/backup /srv/media/.cache 2>/dev/null
 
-# ---------- 4. 系统日志走 U 盘（带大小上限，避免狂写）----------
+# ---------- 4. 日志 ----------
 if uci -q get system.@system[0] >/dev/null 2>&1; then
     uci set system.@system[0].log_file="$LOGD/messages.log"
     uci set system.@system[0].log_size='256'
@@ -75,7 +75,7 @@ if uci -q get system.@system[0] >/dev/null 2>&1; then
     uci commit system
 fi
 
-# ---------- 5. docker：数据在 eMMC（vfat 不支持 overlay2），日志限量 ----------
+# ---------- 5. docker ----------
 if uci -q show dockerd >/dev/null 2>&1; then
     uci set dockerd.globals=globals 2>/dev/null || true
     uci set dockerd.globals.data_root="$DOCK"
@@ -95,7 +95,7 @@ cat > /etc/docker/daemon.json <<JSON
 }
 JSON
 
-# ---------- 6. nginx 日志走 U 盘 ----------
+# ---------- 6. nginx 日志 ----------
 if [ -d /etc/nginx/conf.d ]; then
     cat > /etc/nginx/conf.d/00-logs.conf <<NGX
 access_log $LOGD/nginx/access.log combined buffer=32k flush=5s;
@@ -103,7 +103,7 @@ error_log  $LOGD/nginx/error.log warn;
 NGX
 fi
 
-# ---------- 7. 夜间维护：截断日志 + 清缓存 + 记录温度 ----------
+# ---------- 7. 夜间维护 ----------
 cat > /usr/sbin/athena-housekeeping <<'HK'
 #!/bin/sh
 LOGD=/srv/media/logs
@@ -127,13 +127,11 @@ tail -n 500 "$LOGD/health.log" > "$LOGD/health.tmp" 2>/dev/null && mv "$LOGD/hea
 sync
 HK
 chmod +x /usr/sbin/athena-housekeeping
-grep -q athena-housekeeping /etc/crontabs/root 2>/dev/null || \
-    echo "10 4 * * * /usr/sbin/athena-housekeeping" >> /etc/crontabs/root
+grep -q athena-housekeeping /etc/crontabs/root 2>/dev/null || echo "10 4 * * * /usr/sbin/athena-housekeeping" >> /etc/crontabs/root
 /etc/init.d/cron restart 2>/dev/null
 
-# ---------- 8. 散热：保持 schedutil，避免频繁升降频 ----------
+# ---------- 8. 散热 ----------
 if [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ]; then
     echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null
 fi
-
 exit 0
