@@ -1,63 +1,80 @@
 #!/bin/sh
 # /etc/uci-defaults/99-athena-storage
-# 首次启动：按实际硬件分区挂载（不依赖 blkid；用 ext4 魔数探测），并集中日志/缓存到 U 盘
+# 首次启动：按实际硬件分区挂载，不依赖 blkid；判断失败时"宁可不格式化"。
 set -u
 EMMC_DEV=/dev/mmcblk0p19
 EMMC_LABEL=emmc-data
 
-is_ext4() {
+# 只在能"确证"不是 ext4 时才格式化的判断
+.is_ext4() {
     [ -b "$1" ] || return 1
-    hexdump -s 1080 -n 2 -e '2/1 "%02x"' "$1" 2>/dev/null | grep -qi '53ef'
+    if command -v hexdump >/dev/null 2>&1; then
+        hexdump -s 1080 -n 2 -e '2/1 "%02x"' "$1" 2>/dev/null | grep -qi '53ef'
+        return $?
+    elif command -v od >/dev/null 2>&1; then
+        od -An -tx1 -j 1080 -N 2 "$1" 2>/dev/null | tr -d ' \n' | grep -qi '^53ef$'
+        return $?
+    fi
+    return 0   # 无探测工具：按已有文件系统处理，绝不格式化
 }
-is_vfat() {
+.is_vfat() {
     [ -b "$1" ] || return 1
-    hexdump -s 82 -n 3 -e '3/1 "%c"' "$1" 2>/dev/null | grep -q 'FAT'
+    if command -v hexdump >/dev/null 2>&1; then
+        hexdump -s 82 -n 3 -e '3/1 "%c"' "$1" 2>/dev/null | grep -q 'FAT'
+        return $?
+    fi
+    return 1
 }
+fstab_has() { grep -q "$1" /etc/config/fstab 2>/dev/null; }
+fstab_add() { printf "%s\n" "$1" >> /etc/config/fstab; }
 
 mkdir -p /srv/emmc /srv/media
+[ -f /etc/config/fstab ] || touch /etc/config/fstab
 
 # ---------- 1. eMMC p19 -> /srv/emmc ----------
 if [ -b "$EMMC_DEV" ]; then
     if ! mountpoint -q /srv/emmc; then
-        if ! is_ext4 "$EMMC_DEV"; then
-            mkfs.ext4 -q -L "$EMMC_LABEL" -m 1 "$EMMC_DEV"
+        # 先尝试按已有 ext4 挂载（最安全）
+        if ! mount -t ext4 -o noatime,commit=30 "$EMMC_DEV" /srv/emmc 2>/dev/null; then
+            if .is_ext4 "$EMMC_DEV"; then
+                # 是 ext4 但挂不上（脏/需要检查）——不格式化，记录并跳过
+                echo "99-athena-storage: $EMMC_DEV is ext4 but mount failed, skip format" >> /tmp/athena-storage.log
+            else
+                mkfs.ext4 -q -L "$EMMC_LABEL" -m 1 "$EMMC_DEV" >/dev/null 2>&1 && \
+                    mount -t ext4 -o noatime,commit=30 "$EMMC_DEV" /srv/emmc 2>/dev/null
+            fi
         fi
-        mount -t ext4 "$EMMC_DEV" /srv/emmc
     fi
-    if ! grep -q emmcdata /etc/config/fstab 2>/dev/null; then
-        {
-            echo "config mount 'emmcdata'"
-            echo "	option target '/srv/emmc'"
-            echo "	option device '$EMMC_DEV'"
-            echo "	option fstype 'ext4'"
-            echo "	option options 'noatime,commit=30'"
-            echo "	option enabled '1'"
-        } >> /etc/config/fstab
+    if ! fstab_has emmcdata; then
+        fstab_add "config mount 'emmcdata'"
+        fstab_add "	option target '/srv/emmc'"
+        fstab_add "	option device '$EMMC_DEV'"
+        fstab_add "	option fstype 'ext4'"
+        fstab_add "	option options 'noatime,commit=30'"
+        fstab_add "	option enabled '1'"
     fi
 fi
 
 # ---------- 2. U 盘 -> /srv/media ----------
 USBDISK=$(ls -1 /dev/sd?1 2>/dev/null | head -1)
 if [ -n "${USBDISK:-}" ] && ! mountpoint -q /srv/media; then
-    if is_ext4 "$USBDISK"; then FS=ext4
-    elif is_vfat "$USBDISK"; then FS=vfat
-    else FS=$(cat /proc/filesystems | awk '/ntfs/{print "ntfs"}'); FS=${FS:-vfat}
+    FS=""
+    if mount -t vfat -o rw,utf8,noatime,umask=000 "$USBDISK" /srv/media 2>/dev/null; then
+        FS=vfat
+    elif .is_ext4 "$USBDISK" && mount -t ext4 -o rw,noatime "$USBDISK" /srv/media 2>/dev/null; then
+        FS=ext4
+    elif .is_vfat "$USBDISK"; then
+        FS=vfat
+    elif mount -t ntfs3 -o rw,noatime "$USBDISK" /srv/media 2>/dev/null; then
+        FS=ntfs
     fi
-    case "$FS" in
-        vfat) mount -t vfat -o rw,utf8,noatime,umask=000 "$USBDISK" /srv/media ;;
-        ext4|ext3|ext2|xfs) mount -o rw,noatime "$USBDISK" /srv/media ;;
-        ntfs) mount -t ntfs3 -o rw,noatime "$USBDISK" /srv/media ;;
-        *) mount "$USBDISK" /srv/media 2>/dev/null ;;
-    esac
-    if ! grep -q srvmedia /etc/config/fstab 2>/dev/null; then
-        {
-            echo "config mount 'srvmedia'"
-            echo "	option target '/srv/media'"
-            echo "	option device '$USBDISK'"
-            echo "	option fstype '$FS'"
-            echo "	option options 'rw,utf8,noatime'"
-            echo "	option enabled '1'"
-        } >> /etc/config/fstab
+    if [ -n "$FS" ] && ! fstab_has srvmedia; then
+        fstab_add "config mount 'srvmedia'"
+        fstab_add "	option target '/srv/media'"
+        fstab_add "	option device '$USBDISK'"
+        fstab_add "	option fstype '$FS'"
+        fstab_add "	option options 'rw,utf8,noatime'"
+        fstab_add "	option enabled '1'"
     fi
 fi
 
@@ -128,7 +145,7 @@ sync
 HK
 chmod +x /usr/sbin/athena-housekeeping
 grep -q athena-housekeeping /etc/crontabs/root 2>/dev/null || echo "10 4 * * * /usr/sbin/athena-housekeeping" >> /etc/crontabs/root
-/etc/init.d/cron restart 2>/dev/null
+[ -x /etc/init.d/cron ] && /etc/init.d/cron restart 2>/dev/null
 
 # ---------- 8. 散热 ----------
 if [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ]; then
