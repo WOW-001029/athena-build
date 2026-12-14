@@ -1,16 +1,3 @@
 #!/bin/sh
-# 首启安装随镜像携带的 apk：全部丢到后台，绝不影响启动
-D=/etc/athena-pkgs
-[ -d "$D" ] || exit 0
-[ -f "$D/.installed" ] && exit 0
-(
-  L=/tmp/athena-pkgs.log
-  : > "$L"
-  sleep 20
-  for f in "$D"/*.apk; do
-    [ -f "$f" ] || continue
-    timeout 60 apk add --allow-untrusted "$f" >> "$L" 2>&1 || echo "FAIL $f" >> "$L"
-  done
-  touch "$D/.installed"
-) >/dev/null 2>&1 &
+# 把自带 apk 的安装交给后台服务，避免阻塞 boot
 exit 0
