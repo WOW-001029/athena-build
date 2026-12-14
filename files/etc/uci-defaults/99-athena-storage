@@ -6,7 +6,7 @@ EMMC_DEV=/dev/mmcblk0p19
 EMMC_LABEL=emmc-data
 
 # 只在能"确证"不是 ext4 时才格式化的判断
-.is_ext4() {
+is_ext4() {
     [ -b "$1" ] || return 1
     if command -v hexdump >/dev/null 2>&1; then
         hexdump -s 1080 -n 2 -e '2/1 "%02x"' "$1" 2>/dev/null | grep -qi '53ef'
@@ -17,7 +17,7 @@ EMMC_LABEL=emmc-data
     fi
     return 0   # 无探测工具：按已有文件系统处理，绝不格式化
 }
-.is_vfat() {
+is_vfat() {
     [ -b "$1" ] || return 1
     if command -v hexdump >/dev/null 2>&1; then
         hexdump -s 82 -n 3 -e '3/1 "%c"' "$1" 2>/dev/null | grep -q 'FAT'
@@ -36,7 +36,7 @@ if [ -b "$EMMC_DEV" ]; then
     if ! mountpoint -q /srv/emmc; then
         # 先尝试按已有 ext4 挂载（最安全）
         if ! mount -t ext4 -o noatime,commit=30 "$EMMC_DEV" /srv/emmc 2>/dev/null; then
-            if .is_ext4 "$EMMC_DEV"; then
+            if is_ext4 "$EMMC_DEV"; then
                 # 是 ext4 但挂不上（脏/需要检查）——不格式化，记录并跳过
                 echo "99-athena-storage: $EMMC_DEV is ext4 but mount failed, skip format" >> /tmp/athena-storage.log
             else
@@ -61,9 +61,9 @@ if [ -n "${USBDISK:-}" ] && ! mountpoint -q /srv/media; then
     FS=""
     if mount -t vfat -o rw,utf8,noatime,umask=000 "$USBDISK" /srv/media 2>/dev/null; then
         FS=vfat
-    elif .is_ext4 "$USBDISK" && mount -t ext4 -o rw,noatime "$USBDISK" /srv/media 2>/dev/null; then
+    elif is_ext4 "$USBDISK" && mount -t ext4 -o rw,noatime "$USBDISK" /srv/media 2>/dev/null; then
         FS=ext4
-    elif .is_vfat "$USBDISK"; then
+    elif is_vfat "$USBDISK"; then
         FS=vfat
     elif mount -t ntfs3 -o rw,noatime "$USBDISK" /srv/media 2>/dev/null; then
         FS=ntfs
