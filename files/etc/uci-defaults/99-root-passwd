@@ -1,0 +1,4 @@
+#!/bin/sh
+# 首启把 root 密码设为 PassWord（之后可在界面上自行修改）
+( echo 'PassWord'; sleep 1; echo 'PassWord' ) | passwd root >/dev/null 2>&1
+exit 0
