@@ -11,6 +11,7 @@ uci -q commit network
 WSSID='CMCC-1304'
 WKEY='15988604151'
 
+if uci -q show wireless >/dev/null 2>&1; then
 for dev in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
 	uci -q set wireless.$dev.country='CN'
 	uci -q set wireless.$dev.channel='auto'
@@ -39,6 +40,7 @@ for iface in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1
 	uci -q set wireless.$iface.bss_transition='1'
 done
 uci -q commit wireless
+fi
 
 # ---------- 网络加速（Flow Offload）；FullCone 默认关闭 ----------
 uci -q set firewall.@defaults[0].flow_offloading='1'
