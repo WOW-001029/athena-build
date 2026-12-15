@@ -218,6 +218,18 @@ jobs:
           cat "$GITHUB_WORKSPACE/configs/docker.config" >> .config
           make defconfig 2>&1 | tail -8
           echo "== python3/samba 相关:"; grep -E "CONFIG_PACKAGE_(python3|samba4|libffi)" .config | head -12
+      - name: tar 包诊断
+        run: |
+          cd openwrt
+          echo "== grep tar .config:"; grep -nE 'PACKAGE_tar|PACKAGE_TAR' .config | head -20
+          echo "== feeds/packages/utils/tar:"; ls -la feeds/packages/utils/tar 2>&1 | head
+          echo "== package/feeds/packages/tar:"; ls -la package/feeds/packages/tar 2>&1 | head
+          echo "== 强制选择 tar 后再 defconfig:"
+          printf 'CONFIG_PACKAGE_tar=y\n' >> .config
+          make defconfig 2>&1 | tail -6
+          grep -nE '^CONFIG_PACKAGE_tar=|^# CONFIG_PACKAGE_tar' .config || echo "tar symbol absent"
+          echo "== tmp/.config-package.in:"
+          grep -n 'PACKAGE_tar' tmp/.config-package.in 2>/dev/null | head -10 || true
       - name: 单独编译 python3（V=s，暴露真实错误）
         continue-on-error: true
         shell: bash
