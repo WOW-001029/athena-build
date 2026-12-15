@@ -22,6 +22,7 @@ start() {
 		for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
 			etc/AdGuardHome.yaml etc/adguardhome etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
 			etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
+			etc/config/zerotier etc/config/dhcp etc/config/firewall etc/config/system etc/config/openclash etc/config/fwx etc/config/dockerd \
 			etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
 			LIST="$LIST upper/$p"
 		done
@@ -29,6 +30,7 @@ start() {
 		for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
 			etc/AdGuardHome.yaml etc/adguardhome etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
 			etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
+			etc/config/zerotier etc/config/dhcp etc/config/firewall etc/config/system etc/config/openclash etc/config/fwx etc/config/dockerd \
 			etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
 			src="/tmp/ovr/upper/$p"; [ -e "$src" ] || continue
 			if [ -d "$src" ]; then
@@ -38,6 +40,8 @@ start() {
 			fi
 		done
 		rm -rf /tmp/ovr
+		# overlay 里的 lucky_base.lkcf 已损坏（全零），用随包的有效备份覆盖
+		[ -f $D/lucky_base.lkcf ] && cp -f $D/lucky_base.lkcf /etc/config/lucky.daji/lucky_base.lkcf
 		touch /etc/libtv/.restored
 		echo "restore overlay done" >> $L
 	fi
