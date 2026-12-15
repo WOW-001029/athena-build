@@ -1,57 +1,85 @@
 #!/bin/sh /etc/rc.common
-# 开机后台恢复：安装镜像自带 apk -> 汉化菜单标题 -> 启动 rpcd -> 保存已装包列表
-START=99
+# 首启恢复（同步执行，S12：已过 S11fstab，/srv/media 已挂载）：
+#   1) 从 U 盘旧 overlay 恢复私有配置（登录账号/密钥/Cookie/服务配置）
+#   2) 安装镜像自带 apk（5 个：lucky/athena-led/luci-app-adguardhome 等）
+#   3) AdGuardHome 路径/配置修正、菜单标题汉化、rpcd reload、保存已装包列表
+# 说明：不能在 uci-defaults（S10boot）里做——那时 /srv/media、/srv/emmc 还没挂载；
+#       也不能用 `timeout`——busybox 没有该命令。
+START=12
 STOP=10
-USE_PROCD=1
 
-start_service() {
-	procd_open_instance
-	procd_set_param command /bin/sh -c '
-		L=/tmp/restore-pkgs.log
-		D=/etc/athena-pkgs
-		: > $L
-		echo "start $(date)" >> $L
-		if [ -d $D ] && [ ! -f $D/.installed ]; then
-			ok=1
-			for f in $D/*.apk; do
-				[ -f "$f" ] || continue
-				echo "== $(basename $f)" >> $L
-				timeout 120 apk add --allow-untrusted "$f" >> $L 2>&1 || { echo "FAIL $f" >> $L; ok=0; }
-			done
-			[ $ok -eq 0 ] || touch $D/.installed
-		fi
+start() {
+	L=/tmp/restore-pkgs.log
+	D=/etc/athena-pkgs
+	: > $L
+	echo "start $(date)" >> $L
 
-		# AdGuardHome：包默认 binpath=/usr/bin/AdGuardHome/AdGuardHome；内置核心在 /usr/bin/AdGuardHome
-		if [ -f /usr/bin/AdGuardHome ] && [ -f /etc/config/AdGuardHome ]; then
-			uci -q set AdGuardHome.AdGuardHome.binpath=/usr/bin/AdGuardHome
-			uci -q set AdGuardHome.AdGuardHome.workdir=/tmp/AdGuardHome
-			cfgp="$(uci -q get AdGuardHome.AdGuardHome.configpath)"
-			[ -z "$cfgp" ] && cfgp=/etc/adguardhome/adguardhome.yaml
-			mkdir -p /etc/adguardhome
-			[ ! -f "$cfgp" ] && [ -f /etc/AdGuardHome.yaml ] && cp /etc/AdGuardHome.yaml "$cfgp"
-			if [ -f "$cfgp" ]; then uci -q set AdGuardHome.AdGuardHome.configpath="$cfgp"; else uci -q set AdGuardHome.AdGuardHome.enabled=0; fi
-			uci -q commit AdGuardHome
-		fi
-		[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
-		# 菜单标题汉化（部分应用自带的 menu.d 只有英文）
-		M=/usr/share/luci/menu.d
-		zh() { [ -f "$1" ] && sed -i "s/\"title\": *\"$2\"/\"title\": \"$3\"/" "$1" 2>/dev/null; }
-		zh $M/luci-app-athena-led.json "Athena LED" "雅典娜 LED 灯效"
-		zh $M/luci-app-lucky.json "Lucky" "Lucky 内网穿透"
-		zh $M/luci-app-dockerman.json "Dockerman JS" "Docker 容器管理"
-		zh $M/luci-app-uhttpd.json "uHTTPd" "uHTTPd 网页服务"
-		zh $M/luci-app-sqm.json "SQM QoS" "SQM 智能限速"
-		zh $M/luci-app-ddns.json "Dynamic DNS" "动态 DNS"
-		zh $M/luci-app-ttyd.json "Terminal" "终端"
-		zh $M/luci-app-upnp.json "UPnP IGD & PCP" "UPnP/IGD 端口映射"
-		/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
+	# 1) 从 U 盘旧 overlay 恢复私有配置（只解出需要的路径，省 /tmp 内存）
+	B=/srv/media/nss7/overlay-pre-nss7.tgz
+	if [ -f "$B" ] && [ ! -f /etc/libtv/.restored ]; then
+		mkdir -p /tmp/ovr
+		LIST=""
+		for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
+			etc/AdGuardHome.yaml etc/adguardhome etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
+			etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
+			etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
+			LIST="$LIST upper/$p"
+		done
+		tar xzf "$B" -C /tmp/ovr $LIST 2>/dev/null
+		for p in etc/libtv/users etc/libtv/secret etc/libtv/ya.conf etc/libtv/cf.token etc/libtv/data \
+			etc/AdGuardHome.yaml etc/adguardhome etc/config/lucky etc/config/lucky.daji etc/config/AdGuardHome etc/config/adguardhome \
+			etc/config/cloudflared etc/config/nginx etc/config/stunnel etc/config/aria2 etc/config/openssl \
+			etc/openclash etc/crontabs etc/nginx/conf.d/_lan.crt etc/nginx/conf.d/_lan.key; do
+			src="/tmp/ovr/upper/$p"; [ -e "$src" ] || continue
+			if [ -d "$src" ]; then
+				mkdir -p "/$p" && cp -a "$src/." "/$p/" 2>/dev/null
+			else
+				mkdir -p "/$(dirname "$p")" && cp -a "$src" "/$p" 2>/dev/null
+			fi
+		done
+		rm -rf /tmp/ovr
+		touch /etc/libtv/.restored
+		echo "restore overlay done" >> $L
+	fi
 
-		apk info -e openclash 2>/dev/null && { uci -q set openclash.config.enable=0; uci -q commit openclash; }
-		apk info > /etc/athena-pkgs.installed 2>/dev/null
-		echo DONE >> $L
-	'
-	procd_set_param respawn 3600 5 0
-	procd_set_param stdout 1
-	procd_set_param stderr 1
-	procd_close_instance
+	# 2) 安装镜像自带 apk（按依赖顺序；离线，不依赖网络）
+	if [ -d $D ] && [ ! -f $D/.installed ]; then
+		ok=1
+		for f in $D/lucky-*.apk $D/athena-led-*.apk $D/luci-app-*.apk; do
+			[ -f "$f" ] || continue
+			echo "== $(basename $f)" >> $L
+			apk add --no-network --allow-untrusted "$f" >> $L 2>&1 && echo "OK $(basename $f)" >> $L || { echo "FAIL $f" >> $L; ok=0; }
+		done
+		[ $ok -eq 0 ] || touch $D/.installed
+	fi
+
+	# 3) AdGuardHome：包默认 binpath=/usr/bin/AdGuardHome/AdGuardHome；内置核心在 /usr/bin/AdGuardHome
+	if [ -f /usr/bin/AdGuardHome ] && [ -f /etc/config/AdGuardHome ]; then
+		uci -q set AdGuardHome.AdGuardHome.binpath=/usr/bin/AdGuardHome
+		uci -q set AdGuardHome.AdGuardHome.workdir=/tmp/AdGuardHome
+		cfgp="$(uci -q get AdGuardHome.AdGuardHome.configpath)"
+		[ -z "$cfgp" ] && cfgp=/etc/adguardhome/adguardhome.yaml
+		mkdir -p /etc/adguardhome
+		[ ! -f "$cfgp" ] && [ -f /etc/AdGuardHome.yaml ] && cp /etc/AdGuardHome.yaml "$cfgp"
+		if [ -f "$cfgp" ]; then uci -q set AdGuardHome.AdGuardHome.configpath="$cfgp"; else uci -q set AdGuardHome.AdGuardHome.enabled=0; fi
+		uci -q commit AdGuardHome
+	fi
+	[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
+
+	# 4) 菜单标题汉化（部分应用自带的 menu.d 只有英文）
+	M=/usr/share/luci/menu.d
+	zh() { [ -f "$1" ] && sed -i "s/\"title\": *\"$2\"/\"title\": \"$3\"/" "$1" 2>/dev/null; }
+	zh $M/luci-app-athena-led.json "Athena LED" "雅典娜 LED 灯效"
+	zh $M/luci-app-lucky.json "Lucky" "Lucky 内网穿透"
+	zh $M/luci-app-dockerman.json "Dockerman JS" "Docker 容器管理"
+	zh $M/luci-app-uhttpd.json "uHTTPd" "uHTTPd 网页服务"
+	zh $M/luci-app-sqm.json "SQM QoS" "SQM 智能限速"
+	zh $M/luci-app-ddns.json "Dynamic DNS" "动态 DNS"
+	zh $M/luci-app-ttyd.json "Terminal" "终端"
+	zh $M/luci-app-upnp.json "UPnP IGD & PCP" "UPnP/IGD 端口映射"
+	/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
+
+	apk info -e openclash 2>/dev/null && { uci -q set openclash.config.enable=0; uci -q commit openclash; }
+	apk info > /etc/athena-pkgs.installed 2>/dev/null
+	echo DONE >> $L
 }
