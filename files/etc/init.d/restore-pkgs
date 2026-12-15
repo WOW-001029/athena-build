@@ -63,6 +63,11 @@ start() {
 		[ ! -f "$cfgp" ] && [ -f /etc/AdGuardHome.yaml ] && cp /etc/AdGuardHome.yaml "$cfgp"
 		if [ -f "$cfgp" ]; then uci -q set AdGuardHome.AdGuardHome.configpath="$cfgp"; else uci -q set AdGuardHome.AdGuardHome.enabled=0; fi
 		uci -q commit AdGuardHome
+		# 旧 exchange 拓扑：AGH 占 53，dnsmasq 退到 5000（AGH 上游列表写死 127.0.0.1:5000）
+		if [ "$(uci -q get AdGuardHome.AdGuardHome.redirect)" = "exchange" ]; then
+			uci -q set dhcp.@dnsmasq[0].port=5000
+			uci -q commit dhcp
+		fi
 	fi
 	[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
 
