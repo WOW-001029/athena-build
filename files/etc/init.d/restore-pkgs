@@ -92,7 +92,10 @@ start() {
 	zh $M/luci-app-ddns.json "Dynamic DNS" "动态 DNS"
 	zh $M/luci-app-ttyd.json "Terminal" "终端"
 	zh $M/luci-app-upnp.json "UPnP IGD & PCP" "UPnP/IGD 端口映射"
-	/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1
+	# 清 LuCI 缓存并重启 rpcd（只 reload 时 ucode 的 luci 对象会丢失，页面报 luci/getFeatures Object not found）
+	rm -f /tmp/luci-indexcache
+	rm -rf /tmp/luci-modulecache
+	/etc/init.d/rpcd restart >/dev/null 2>&1
 
 	apk info -e openclash 2>/dev/null && { uci -q set openclash.config.enable=0; uci -q commit openclash; }
 	apk info > /etc/athena-pkgs.installed 2>/dev/null
