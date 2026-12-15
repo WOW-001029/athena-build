@@ -53,6 +53,12 @@ start() {
 		[ $ok -eq 0 ] || touch $D/.installed
 	fi
 
+	# 2b) Lucky 版本：apk 自带 2.15.7 读不了新配置（unsupport encryption type），用随包新版二进制覆盖
+	if [ -f $D/lucky.bin ]; then
+		cp -f $D/lucky.bin /usr/bin/lucky && chmod 755 /usr/bin/lucky
+		echo "lucky bin replaced" >> $L
+	fi
+
 	# 3) AdGuardHome：包默认 binpath=/usr/bin/AdGuardHome/AdGuardHome；内置核心在 /usr/bin/AdGuardHome
 	if [ -f /usr/bin/AdGuardHome ] && [ -f /etc/config/AdGuardHome ]; then
 		uci -q set AdGuardHome.AdGuardHome.binpath=/usr/bin/AdGuardHome
