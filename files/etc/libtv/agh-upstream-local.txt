@@ -3,7 +3,6 @@
     - https://doh.360.cn/dns-query
     - https://120.53.53.53/dns-query
     - https://1.12.12.12/dns-query
-    - https://sm2.doh.pub/dns-query
     - '[/lan/]127.0.0.1:5000'
     - '[/local/]127.0.0.1:5000'
     - '[/arpa/]127.0.0.1:5000'

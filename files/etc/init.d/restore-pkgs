@@ -81,6 +81,16 @@ start() {
 	fi
 	[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
 
+	# 4b) AGH 配置清理：删掉不通的上游与 404 过滤源（避免 AGH 日志反复报错）
+	if [ -f /etc/adguardhome/adguardhome.yaml ]; then
+		sed -i '/sm2\.doh\.pub/d' /etc/adguardhome/adguardhome.yaml /etc/libtv/agh-upstream-local.txt 2>/dev/null
+		awk '
+/^  - enabled: true$/ { l0=$0; getline l1; getline l2; getline l3;
+  if (l1 ~ /o0HalfLife0o/) next;
+  print l0; print l1; print l2; print l3; next }
+{ print }' /etc/adguardhome/adguardhome.yaml > /tmp/agh.yaml.new && mv /tmp/agh.yaml.new /etc/adguardhome/adguardhome.yaml
+	fi
+
 	# 4) 菜单标题汉化（部分应用自带的 menu.d 只有英文）
 	M=/usr/share/luci/menu.d
 	zh() { [ -f "$1" ] && sed -i "s/\"title\": *\"$2\"/\"title\": \"$3\"/" "$1" 2>/dev/null; }

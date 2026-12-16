@@ -17,6 +17,12 @@ if uci -q get network.wan >/dev/null 2>&1; then
 	uci -q commit network
 fi
 
+# ---------- WAN6：IPv6 走 PPPoE 会话（@wan），运营商下发 /64 + PD 自动分给 LAN ----------
+if uci -q get network.wan6 >/dev/null 2>&1; then
+	uci -q set network.wan6.device='@wan'
+	uci -q commit network
+fi
+
 # ---------- 界面语言：强制简体中文 ----------
 if uci -q get luci.main >/dev/null 2>&1; then
 	uci -q set luci.main.lang='zh_cn'
