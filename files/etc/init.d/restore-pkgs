@@ -81,6 +81,8 @@ start() {
 	fi
 	[ -f /usr/share/athena/update_core.sh ] && cp -f /usr/share/athena/update_core.sh /usr/share/AdGuardHome/update_core.sh && chmod +x /usr/share/AdGuardHome/update_core.sh
 
+	# 4b-0) AGH 1.0.x 不再支持 -p 参数（日志刷 WARNING），去掉启动脚本里的 -p
+	sed -i '/ADDITIONAL_ARGS="\$ADDITIONAL_ARGS -p \$httpport"/d' /etc/init.d/AdGuardHome 2>/dev/null
 	# 4b) AGH 配置清理：删掉不通的上游与 404 过滤源（避免 AGH 日志反复报错）
 	if [ -f /etc/adguardhome/adguardhome.yaml ]; then
 		sed -i '/sm2\.doh\.pub/d' /etc/adguardhome/adguardhome.yaml /etc/libtv/agh-upstream-local.txt 2>/dev/null
